@@ -1,0 +1,92 @@
+// LM 精调单步对比: 不加权 vs 加权, 看哪一步在劣化
+#define _USE_MATH_DEFINES
+#include <Eigen/Dense>
+#include <Eigen/Geometry>
+#include <cstdio>
+#include <cmath>
+#include <random>
+#include <vector>
+
+static Eigen::Matrix3d skew(const Eigen::Vector3d& v)
+{
+    Eigen::Matrix3d m;
+    m << 0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0;
+    return m;
+}
+
+int main()
+{
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<double> ang(-40, 40), tr(-0.15, 0.15);
+    std::normal_distribution<double> nR(0, 0.0003), nT(0, 0.0001);
+
+    Eigen::Matrix4d X = Eigen::Matrix4d::Identity();
+    X.topLeftCorner<3, 3>() =
+        (Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitZ()) *
+         Eigen::AngleAxisd(-0.2, Eigen::Vector3d::UnitY()) *
+         Eigen::AngleAxisd(0.25, Eigen::Vector3d::UnitX())).toRotationMatrix();
+    X.block<3, 1>(0, 3) = Eigen::Vector3d(0.05, -0.08, 0.12);
+
+    std::vector<Eigen::Matrix4d> A, B;
+    Eigen::Matrix4d Gprev, Cprev;
+    bool first = true;
+    for (int i = 0; i < 15; ++i) {
+        Eigen::Matrix4d G = Eigen::Matrix4d::Identity();
+        G.topLeftCorner<3, 3>() =
+            (Eigen::AngleAxisd(ang(rng) * M_PI / 180, Eigen::Vector3d::UnitX()) *
+             Eigen::AngleAxisd(ang(rng) * M_PI / 180, Eigen::Vector3d::UnitY()) *
+             Eigen::AngleAxisd(ang(rng) * M_PI / 180, Eigen::Vector3d::UnitZ())).toRotationMatrix();
+        G.block<3, 1>(0, 3) = Eigen::Vector3d(tr(rng) + 0.4, tr(rng), tr(rng) + 0.5);
+        Eigen::Matrix4d C = (G * X).inverse();
+        Eigen::Vector3d w1(nR(rng), nR(rng), nR(rng));
+        const double a1 = w1.norm();
+        if (a1 > 1e-15) G.topLeftCorner<3, 3>() = Eigen::AngleAxisd(a1, w1 / a1).toRotationMatrix() * G.topLeftCorner<3, 3>();
+        G.block<3, 1>(0, 3) += Eigen::Vector3d(nT(rng), nT(rng), nT(rng));
+        Eigen::Vector3d w2(nR(rng), nR(rng), nR(rng));
+        const double a2 = w2.norm();
+        if (a2 > 1e-15) C.topLeftCorner<3, 3>() = Eigen::AngleAxisd(a2, w2 / a2).toRotationMatrix() * C.topLeftCorner<3, 3>();
+        C.block<3, 1>(0, 3) += Eigen::Vector3d(nT(rng), nT(rng), nT(rng));
+        if (!first) {
+            A.push_back(Gprev.inverse() * G);
+            B.push_back(Cprev * C.inverse());
+        }
+        Gprev = G;
+        Cprev = C;
+        first = false;
+    }
+    const int n = (int)A.size();
+    auto makeR = [&](const Eigen::Matrix3d& R, const Eigen::Vector3d& t, Eigen::VectorXd& r) {
+        r.resize(n * 6);
+        r.setZero();
+        for (int i = 0; i < n; ++i) {
+            Eigen::Matrix3d E = A[i].topLeftCorner<3, 3>() * R - R * B[i].topLeftCorner<3, 3>();
+            r.segment<3>(i * 6) = Eigen::Vector3d((E(2, 1) - E(1, 2)) / 2, (E(0, 2) - E(2, 0)) / 2, (E(1, 0) - E(0, 1)) / 2);
+            r.segment<3>(i * 6 + 3) = (A[i].topLeftCorner<3, 3>() - Eigen::Matrix3d::Identity()) * t
+                                      - R * B[i].block<3, 1>(0, 3) + A[i].block<3, 1>(0, 3);
+        }
+    };
+    // 从真值出发
+    Eigen::Matrix3d R = X.topLeftCorner<3, 3>();
+    Eigen::Vector3d t = X.block<3, 1>(0, 3);
+    Eigen::VectorXd r;
+    makeR(R, t, r);
+    printf("start |r|=%.6e (rot part %.3e, tr part %.3e)\n", r.norm(),
+           r.head(n * 3).norm(), r.tail(n * 3).norm());
+    // 一步无权 GN
+    Eigen::MatrixXd J(n * 6, 6);
+    const double eps = 1e-8;
+    for (int k = 0; k < 6; ++k) {
+        Eigen::Matrix3d R2 = R;
+        Eigen::Vector3d t2 = t;
+        if (k < 3) R2 = (Eigen::Matrix3d::Identity() + skew(Eigen::Vector3d::Unit(k) * eps)) * R;
+        else t2[k - 3] += eps;
+        Eigen::VectorXd r2;
+        makeR(R2, t2, r2);
+        J.col(k) = (r2 - r) / eps;
+    }
+    Eigen::Matrix<double, 6, 1> dx = (J.transpose() * J).ldlt().solve(-J.transpose() * r);
+    printf("first GN step dx: w=[%f %f %f] t=[%f %f %f] (m)\n",
+           dx(0), dx(1), dx(2), dx(3), dx(4), dx(5));
+    printf("  |w| = %.6f rad, |dt| = %.6f m\n", dx.head<3>().norm(), dx.tail<3>().norm());
+    return 0;
+}

@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{7E4B8C2A-1D3F-4A56-9B8E-2C5D6A7F8E91}</ProjectGuid>
+    <RootNamespace>HandEyeCalib</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <!-- 第三方路径, 按机器调整 -->
+  <PropertyGroup Label="UserMacros">
+    <QTDIR>D:\lmk\software\Qt\5.14.2\msvc2017_64</QTDIR>
+    <OPENCV_DIR>D:\lmk\software\opencv344\opencv\build</OPENCV_DIR>
+    <EIGEN_DIR>D:\lmk\software\eigen3</EIGEN_DIR>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets" />
+  <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>UNICODE;_UNICODE;QT_DLL;QT_CORE_LIB;QT_GUI_LIB;QT_WIDGETS_LIB;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(QTDIR)\include;$(QTDIR)\include\QtCore;$(QTDIR)\include\QtGui;$(QTDIR)\include\QtWidgets;$(OPENCV_DIR)\include;$(EIGEN_DIR);$(ProjectDir);$(IntDir)moc\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalLibraryDirectories>$(QTDIR)\lib;$(OPENCV_DIR)\x64\vc15\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>qtmain.lib;Qt5Core.lib;Qt5Gui.lib;Qt5Widgets.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>opencv_world344d.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <AdditionalDependencies>opencv_world344.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <!-- Qt moc: 每个含 Q_OBJECT 的头文件 -->
+  <ItemGroup>
+    <CustomBuild Include="MainWindow.h;ThemeManager.h;ConfigPage.h;DataPage.h;SolvePage.h;RefinePage.h;ReportPage.h">
+      <Command>$(QTDIR)\bin\moc.exe %(FullPath) -o $(IntDir)moc\moc_%(Filename).cpp -DUNICODE -D_UNICODE -DQT_DLL -DQT_CORE_LIB -DQT_GUI_LIB -DQT_WIDGETS_LIB "-I$(QTDIR)\include" "-I$(QTDIR)\include\QtCore" "-I$(QTDIR)\include\QtGui" "-I$(QTDIR)\include\QtWidgets" "-I$(EIGEN_DIR)"</Command>
+      <Outputs>$(IntDir)moc\moc_%(Filename).cpp</Outputs>
+      <AdditionalInputs>%(FullPath)</AdditionalInputs>
+      <Message>moc %(Filename).h</Message>
+    </CustomBuild>
+  </ItemGroup>
+  <!-- Qt rcc -->
+  <ItemGroup>
+    <CustomBuild Include="resources.qrc">
+      <Command>$(QTDIR)\bin\rcc.exe %(FullPath) -o $(IntDir)qrc_resources.cpp -name resources</Command>
+      <Outputs>$(IntDir)qrc_resources.cpp</Outputs>
+      <Message>rcc resources.qrc</Message>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="MainWindow.cpp" />
+    <ClCompile Include="ThemeManager.cpp" />
+    <ClCompile Include="ConfigPage.cpp" />
+    <ClCompile Include="DataPage.cpp" />
+    <ClCompile Include="core\PoseConvert.cpp" />
+    <ClCompile Include="core\BoardDetector.cpp" />
+    <ClCompile Include="core\IntrinsicsSolver.cpp" />
+    <ClCompile Include="core\PoseLoader.cpp" />
+    <ClCompile Include="core\HandEyeSolvers.cpp" />
+    <ClCompile Include="core\CloudSampler.cpp" />
+    <ClCompile Include="core\HandEyeRefiner.cpp" />
+    <ClCompile Include="io\ProjectIO.cpp" />
+    <ClCompile Include="SolvePage.cpp" />
+    <ClCompile Include="RefinePage.cpp" />
+    <ClCompile Include="ReportPage.cpp" />
+    <ClCompile Include="$(IntDir)moc\moc_MainWindow.cpp" />
+    <ClCompile Include="$(IntDir)moc\moc_ThemeManager.cpp" />
+    <ClCompile Include="$(IntDir)moc\moc_ConfigPage.cpp" />
+    <ClCompile Include="$(IntDir)moc\moc_DataPage.cpp" />
+    <ClCompile Include="$(IntDir)moc\moc_SolvePage.cpp" />
+    <ClCompile Include="$(IntDir)moc\moc_RefinePage.cpp" />
+    <ClCompile Include="$(IntDir)moc\moc_ReportPage.cpp" />
+    <ClCompile Include="$(IntDir)qrc_resources.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <QtMoc Include="MainWindow.h"><FileType>CppHeader</FileType></QtMoc>
+    <ClInclude Include="ProjectData.h" />
+    <ClInclude Include="core\PoseConvert.h" />
+    <ClInclude Include="core\BoardDetector.h" />
+    <ClInclude Include="core\IntrinsicsSolver.h" />
+    <ClInclude Include="core\PoseLoader.h" />
+    <ClInclude Include="core\HandEyeSolvers.h" />
+    <ClInclude Include="core\CloudSampler.h" />
+    <ClInclude Include="core\HandEyeRefiner.h" />
+    <ClInclude Include="io\ProjectIO.h" />
+    <None Include="themes\light.qss" />
+    <None Include="themes\dark.qss" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

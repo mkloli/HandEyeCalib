@@ -1,0 +1,32 @@
+# 构建产物
+x64/
+*.obj
+*.pdb
+*.ipdb
+*.iobj
+*.idb
+*.log
+*.tlog
+*.lastbuildstate
+*.unsuccessfulbuild
+.vs/
+
+# Qt 生成物
+moc_*.cpp
+qrc_*.cpp
+ui_*.h
+
+# 运行时 DLL 已单独部署, 不入库
+*.dll
+
+# 本地工程数据
+*.hec
+report.html
+result.csv
+
+# 临时
+*.obj.orig
+Thumbs.db
+
+sim/*.exe
+sim/*.obj

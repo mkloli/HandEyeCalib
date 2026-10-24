@@ -1,0 +1,40 @@
+#pragma once
+// 全局标定配置与站位数据(工程数据模型)
+#include "core/BoardDetector.h"
+#include "core/IntrinsicsSolver.h"
+#include "core/PoseConvert.h"
+#include <Eigen/Dense>
+#include <QString>
+#include <vector>
+
+enum class CalibMode { EyeInHand, EyeToHand };
+enum class CameraType { Cam2D, Cam3D };
+
+struct AppConfig {
+    CalibMode mode = CalibMode::EyeInHand;
+    CameraType camType = CameraType::Cam2D;
+    hc::BoardParams board;
+    hc::PoseFormat poseFmt;
+    bool lengthUnitMm = true;   // 显示单位
+    std::vector<bool> activeAxes = { true, true, true, true, true, true }; // 3-6轴有效轴
+};
+
+struct Station {
+    QString imagePath;          // 2D: 图片; 3D: RGB 对齐图
+    QString cloudPath;          // 3D: organized 点云(PLY/PCD)
+    Eigen::Matrix4d robotPose = Eigen::Matrix4d::Identity(); // base->flange (m)
+    QString poseRaw;            // 原始位姿文本
+    bool hasImage = false, hasPose = false, detectOk = false;
+    std::vector<cv::Point2f> features;      // 检测特征(亚像素)
+    cv::Matx44d T_cb;                      // cam->board
+    double reprojErr = 0.0;                 // px 或 3D 残差 mm
+};
+
+struct CalibProject {
+    AppConfig cfg;
+    hc::Intrinsics intr;
+    std::vector<Station> stations;
+    Eigen::Matrix4d handEye = Eigen::Matrix4d::Identity();
+    bool solved = false;
+    bool refined = false;
+};
