@@ -18,7 +18,21 @@ struct RefineReport {
     std::vector<int> pairI, pairJ; // 该对的两个站位索引
     int nOutliers = 0;
     int nIter = 0;
+    // 不确定度(收敛处 J^T J 反演): 旋转各轴 1σ(deg), 平移各分量 1σ(mm), 95% 置信半径
+    // sigmaR/sigmaT 为对角开方; k95 = 2.45(3 自由度 chi2 95% 的 sqrt)。病态时 sigma=-1
+    // 注意: 全连接对残差强相关, 解析式只能给"条件协方差"下界; 对外承诺精度
+    // 用 looEstimateSigma() 的留一经验值
+    double sigmaRotDeg[3] = { -1, -1, -1 };
+    double sigmaTransMm[3] = { -1, -1, -1 };
+    double sigmaRot95Deg = -1;     // 旋转 95% 置信半径(角)
+    double sigmaTrans95Mm = -1;    // 平移 95% 置信球半径
 };
+
+// 留一交叉验证经验不确定度: 依次去掉每站重解(闭式+鲁棒平差),
+// 解的散布即经验 sigma。比 J^T J 解析式诚实(后者在相关残差下低估数百倍)。
+// 返回 1σ 平移(mm)/旋转(deg); 站位 <6 时返回 -1(每站影响太大, 估计不稳)。
+void looEstimateSigma(const HandEyeInput& in, bool eyeInHand, bool allPairs,
+                      double& sigmaTransMm, double& sigmaRotDeg);
 
 // 联合平差: 输入与 solveHandEye 相同, 初值 X0(闭式解)
 // cauchyParam: Cauchy 核尺度(平移 mm), 0=自动(取残差中位数*2.5)

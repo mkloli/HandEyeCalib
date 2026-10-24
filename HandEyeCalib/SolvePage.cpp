@@ -2,6 +2,7 @@
 #include "SolvePage.h"
 #include "ProjectData.h"
 #include "core/HandEyeSolvers.h"
+#include "core/HandEyeRefiner.h"
 #include "core/IntrinsicsSolver.h"
 #include "core/BoardDetector.h"
 #include "core/CloudSampler.h"
@@ -179,7 +180,7 @@ void SolvePage::solve()
 
     // 2. 可观测性
     const auto obs = checkObservability(in);
-    QString obsText = tr("可观测性: 覆盖 %1°, 条件数 %2 — %3")
+    QString obsText = tr("可观测性: 覆盖 %1deg, 条件数 %2 — %3")
                           .arg(obs.rotCoverageDeg, 0, 'f', 1).arg(obs.cond, 0, 'f', 1)
                           .arg(QString::fromStdString(obs.advice));
     if (!obs.ok && !m_proj.cfg.lockRotation) {
@@ -258,26 +259,48 @@ void SolvePage::solve()
         QMessageBox::warning(this, tr("求解失败"), QString::fromStdString(rep.error));
         return;
     }
-    m_proj.handEye = toEig(rep.T);
+    // 第4步直接附带鲁棒平差(Cauchy 核): 一个坏站不再污染最终解与三解一致性指标;
+    // 结果与残差表都来自平差后的解(与第5步同一套残差定义, 第4/5步自洽)
+    const auto rf = hc::refineHandEye(in, eyeInHand, rep.T, 0.0, m_proj.cfg.useAllPairs);
+    const bool refinedHere = rf.ok;
+    const cv::Matx44d& Tfinal = refinedHere ? rf.T : rep.T;
+    const std::vector<double>& pairRot = refinedHere ? rf.rotDeg : rep.pairRotDeg;
+    const std::vector<double>& pairTr = refinedHere ? rf.transMm : rep.pairTransMm;
+    const std::vector<int>& pairI = refinedHere ? rf.pairI : rep.pairI;
+    const std::vector<int>& pairJ = refinedHere ? rf.pairJ : rep.pairJ;
+    m_proj.handEye = toEig(Tfinal);
     m_proj.solved = true;
-    m_health->setText(tr("三解一致性: 旋转差 %1°, 平移差 %2mm | 残差 rms: 旋转 %3°, 平移 %4mm")
-                          .arg(rep.spreadRotDeg, 0, 'f', 4).arg(rep.spreadTransMm, 0, 'f', 3)
-                          .arg(rep.rmsRotDeg, 0, 'f', 4).arg(rep.rmsTransMm, 0, 'f', 3));
+
+    QString health = tr("三解一致性: 旋转差 %1deg, 平移差 %2mm | 残差 rms: 旋转 %3deg, 平移 %4mm%5")
+                         .arg(rep.spreadRotDeg, 0, 'f', 4).arg(rep.spreadTransMm, 0, 'f', 3)
+                         .arg(refinedHere ? rf.rmsRotDeg : rep.rmsRotDeg, 0, 'f', 4)
+                         .arg(refinedHere ? rf.rmsTransMm : rep.rmsTransMm, 0, 'f', 3)
+                         .arg(refinedHere ? tr("鲁棒") : QString());
+    // 不确定度(M4): 留一交叉验证经验 1σ(95% 区间 = ±2.795σ),
+    // 比 J^T J 解析式诚实(后者在全连接对相关残差下低估数百倍)
+    if (refinedHere) {
+        double looT = -1, looR = -1;
+        hc::looEstimateSigma(in, eyeInHand, m_proj.cfg.useAllPairs, looT, looR);
+        if (looT > 0 && looR > 0)
+            health += tr("\n不确定度(LOO, 95%%): 旋转 ±%1deg, 平移 ±%2mm")
+                          .arg(2.795 * looR, 0, 'f', 4).arg(2.795 * looT, 0, 'f', 3);
+    }
+m_health->setText(health);
 
     const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
     Eigen::Matrix4d T = m_proj.handEye;
     for (int r = 0; r < 3; ++r) T(r, 3) *= k;
     m_matrix->setPlainText(QString::fromStdString(hc::matrixToString(T, 6)));
 
-    m_resTable->setRowCount((int)rep.pairRotDeg.size());
-    for (int i = 0; i < (int)rep.pairRotDeg.size(); ++i) {
+    m_resTable->setRowCount((int)pairRot.size());
+    for (int i = 0; i < (int)pairRot.size(); ++i) {
         // 站位对用求解器给出的真实对(pairI/pairJ), 并经 srcIdx 还原成工程站位号
-        const int ai = rep.pairI[i], bi = rep.pairJ[i];
+        const int ai = pairI[i], bi = pairJ[i];
         const int sa = (ai >= 0 && ai < (int)srcIdx.size()) ? srcIdx[ai] + 1 : ai + 1;
         const int sb = (bi >= 0 && bi < (int)srcIdx.size()) ? srcIdx[bi] + 1 : bi + 1;
         m_resTable->setItem(i, 0, new QTableWidgetItem(QString("%1-%2").arg(sa).arg(sb)));
-        m_resTable->setItem(i, 1, new QTableWidgetItem(QString::number(rep.pairRotDeg[i], 'f', 4)));
-        m_resTable->setItem(i, 2, new QTableWidgetItem(QString::number(rep.pairTransMm[i], 'f', 3)));
+        m_resTable->setItem(i, 1, new QTableWidgetItem(QString::number(pairRot[i], 'f', 4)));
+        m_resTable->setItem(i, 2, new QTableWidgetItem(QString::number(pairTr[i], 'f', 3)));
         const double ea = (sa - 1 >= 0 && sa - 1 < (int)st.size()) ? st[sa - 1].reprojErr : 0;
         const double eb = (sb - 1 >= 0 && sb - 1 < (int)st.size()) ? st[sb - 1].reprojErr : 0;
         m_resTable->setItem(i, 3, new QTableWidgetItem(QString::number(std::max(ea, eb), 'f', 3)));

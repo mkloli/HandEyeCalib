@@ -23,7 +23,7 @@ $coreNames = @('IntrinsicsSolver.cpp', 'BoardDetector.cpp', 'HandEyeSolvers.cpp'
 $coreSrc = $coreNames | ForEach-Object { Join-Path $core $_ }
 $coreObj = $coreNames | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
 
-$tests = @('sim_ecc_gui', 'sim_idxmap', 'sim_3dpath', 'sim_h1h2',
+$tests = @('sim_ecc_gui', 'sim_idxmap', 'sim_3dpath', 'sim_h1h2', 'sim_m1m4',
            'sim_ecc', 'sim_allpairs', 'sim_reject', 'sim_multiframe',
            'sim_noise', 'sim_lockrot', 'sim_roundtrip', 'sim_ident',
            'sim_handeye', 'sim_ba', 'sim_ba2')

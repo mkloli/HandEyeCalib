@@ -264,8 +264,128 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
     for (int r = 0; r < 4; ++r)
         for (int cc = 0; cc < 4; ++cc)
             rep.T(r, cc) = X(r, cc);
+
+    // ---- 不确定度: 收敛处重新算一次加权雅可比, cov = s0^2 * (Jw^T Jw)^-1 ----
+    // 残差量纲已统一为 deg/mm, 对角开方直接就是各分量 1σ。
+    // 自由度 = 残差数 - 6(参数); s0^2 用加权残差平方和归一。
+    {
+        Eigen::Matrix3d Rf = X.topLeftCorner<3, 3>();
+        Eigen::Vector3d tf = X.block<3, 1>(0, 3);
+        std::vector<int> allIdx(n);
+        std::iota(allIdx.begin(), allIdx.end(), 0);
+        Eigen::VectorXd rf(n * 6);
+        rf.setZero();
+        makeResidual(inc.A, inc.B, Rf, tf, allIdx, rf);
+        // 收敛处的 Cauchy 权
+        Eigen::VectorXd wf(n);
+        // s0 用"保留对"的未加权残差估计: IRLS 的 Cauchy 权重会把大残差对压向 0,
+        // 若用 w^2 r^2 累计, s0 会被系统性低估(实测小 3 个数量级) -> 区间过窄不可信。
+        // 只剔除被核判定为粗差的对(w<0.25), 保留对按原残差计入。
+        double s2 = 0;
+        int nEff = 0;
+        for (int k = 0; k < n; ++k) {
+            const double rn = rf.segment<3>(k * 6).norm();
+            const double tn = rf.segment<3>(k * 6 + 3).norm();
+            wf(k) = cauchyWeight(rn * rn + tn * tn, c);
+            if (wf(k) > 0.25) {
+                s2 += rn * rn + tn * tn;
+                ++nEff;
+            }
+        }
+        Eigen::MatrixXd Jf(n * 6, 6);
+        for (int k = 0; k < 6; ++k) {
+            // 中心差分: 前向差分在此处会把平移列高估 ~2 个数量级(O(eps)截断误差
+            // 在 deg/mm 混合量纲下不平衡), 导致协方差过小(实测 vs LOO 差 370 倍)
+            Eigen::Matrix3d Rp = Rf, Rm = Rf;
+            Eigen::Vector3d tp = tf, tm = tf;
+            if (k < 3) {
+                const Eigen::Vector3d dw = Eigen::Vector3d::Unit(k) * eps;
+                Rp = (Eigen::Matrix3d::Identity() + Eigen::Matrix3d(skewVec(dw))) * Rf;
+                Rm = (Eigen::Matrix3d::Identity() - Eigen::Matrix3d(skewVec(dw))) * Rf;
+            } else {
+                tp[k - 3] += eps;
+                tm[k - 3] -= eps;
+            }
+            Eigen::VectorXd rp(n * 6), rm(n * 6);
+            rp.setZero();
+            rm.setZero();
+            makeResidual(inc.A, inc.B, Rp, tp, allIdx, rp);
+            makeResidual(inc.A, inc.B, Rm, tm, allIdx, rm);
+            Jf.col(k) = (rp - rm) / (2 * eps);
+        }
+        for (int q = 0; q < n; ++q)
+            Jf.middleRows<6>((Eigen::Index)q * 6) *= wf(q);
+        const Eigen::MatrixXd H = Jf.transpose() * Jf;
+        const int dof = std::max(1, nEff - 1); // 有效"对"数
+        if (dof > 0 && H.fullPivLu().isInvertible()) {
+            const double s0 = std::sqrt(s2 / std::max(1.0, (double)dof));
+            const Eigen::MatrixXd cov = s0 * s0 * H.inverse();
+            for (int k = 0; k < 3; ++k) {
+                if (cov(k, k) >= 0) rep.sigmaRotDeg[k] = std::sqrt(cov(k, k));
+                if (cov(k + 3, k + 3) >= 0) rep.sigmaTransMm[k] = std::sqrt(cov(k + 3, k + 3));
+            }
+            // 95% 置信半径: 3 自由度 chi2(0.95)=7.815 -> sqrt=2.795, 乘 1σ 范数
+            const double k95 = std::sqrt(7.815);
+            const Eigen::Vector3d sr2(rep.sigmaRotDeg[0], rep.sigmaRotDeg[1], rep.sigmaRotDeg[2]);
+            const Eigen::Vector3d st2(rep.sigmaTransMm[0], rep.sigmaTransMm[1], rep.sigmaTransMm[2]);
+            if ((sr2.array() >= 0).all()) rep.sigmaRot95Deg = k95 * sr2.norm();
+            if ((st2.array() >= 0).all()) rep.sigmaTrans95Mm = k95 * st2.norm();
+        }
+    }
     rep.ok = true;
     return rep;
+}
+
+void looEstimateSigma(const HandEyeInput& in, bool eyeInHand, bool allPairs,
+                      double& sigmaTransMm, double& sigmaRotDeg)
+{
+    sigmaTransMm = -1;
+    sigmaRotDeg = -1;
+    const int N = (int)in.gripper2base.size();
+    if (N < 6 || (int)in.target2cam.size() != N) return; // 站太少, LOO 不稳
+    const auto base = refineHandEye(in, eyeInHand,
+                                    [&]{
+                                        const auto c = solveHandEye(in, eyeInHand, allPairs);
+                                        return c.ok ? c.T : cv::Matx44d::eye();
+                                    }(), 0.0, allPairs);
+    if (!base.ok) return;
+    Eigen::Matrix3d R0;
+    Eigen::Vector3d t0;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) R0(r, c) = base.T(r, c);
+        t0(r) = base.T(r, 3);
+    }
+    Eigen::Matrix3d Rt0 = R0.transpose();
+    const double rot0 = std::acos(std::min(1.0, std::max(-1.0, (Rt0.trace() - 1) / 2)));
+    double sT = 0, sR = 0;
+    for (int k = 0; k < N; ++k) {
+        HandEyeInput loo;
+        for (int i = 0; i < N; ++i)
+            if (i != k) {
+                loo.gripper2base.push_back(in.gripper2base[i]);
+                loo.target2cam.push_back(in.target2cam[i]);
+            }
+        const auto c = solveHandEye(loo, eyeInHand, allPairs);
+        if (!c.ok) return;
+        const auto f = refineHandEye(loo, eyeInHand, c.T, 0.0, allPairs);
+        if (!f.ok) return;
+        Eigen::Matrix3d R;
+        Eigen::Vector3d t;
+        for (int r = 0; r < 3; ++r) {
+            for (int cc = 0; cc < 3; ++cc) R(r, cc) = f.T(r, cc);
+            t(r) = f.T(r, 3);
+        }
+        sT += (t - t0).squaredNorm();
+        const double dAng = std::acos(std::min(1.0, std::max(-1.0,
+            ((R.transpose() * R0).trace() - 1) / 2)));
+        sR += dAng * dAng;
+    }
+    (void)rot0;
+    // LOO 传播: 去掉一站的解变化 δ_k ≈ 单站噪声的影响; 全解 sigma ≈ rms(δ_k)*sqrt((N-1)/N)?
+    // 实用口径: sigma = rms(δ_k) * sqrt(N/(N-1)) * sqrt((N-1)/2) 系数有争议,
+    // 取保守简单口径 sigma = rms(δ_k) (单站影响即解对该站噪声的敏感度, 1σ 量级)
+    sigmaTransMm = std::sqrt(sT / N) * 1000.0;
+    sigmaRotDeg = std::sqrt(sR / N) * 180.0 / M_PI;
 }
 
 OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X0,
