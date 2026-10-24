@@ -342,8 +342,12 @@ OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::M
             out.final = refineHandEye(in2, eyeInHand, closed2.T, 0.0, allPairs);
         else
             out.final = refineHandEye(in2, eyeInHand, X0, 0.0, allPairs);
+        // final 在 in2(干净子集) 上算: map2orig 把子集下标还原到原始输入下标
+        out.finalSrcIdx = map2orig;
     } else {
         out.final = refineHandEye(in, eyeInHand, X0, 0.0, allPairs); // 剔除后站位不足, 保留全体结果
+        out.finalSrcIdx.resize(in.gripper2base.size());
+        std::iota(out.finalSrcIdx.begin(), out.finalSrcIdx.end(), 0);
     }
     return out;
 }

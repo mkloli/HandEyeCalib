@@ -32,6 +32,10 @@ struct OutlierResult {
     std::vector<int> keepIdx;   // 保留的站位索引(原始输入顺序)
     std::vector<int> outlierIdx;// 剔除的站位索引
     RefineReport final;
+    // final 所用的站位子集 → 原始输入下标 的映射:
+    // final.pairI/pairJ 是 final 子集内的下标, 经本映射还原到原始输入下标。
+    // (子集不足 3 站时 final 回退为全体求解, 此时为恒等映射)
+    std::vector<int> finalSrcIdx;
 };
 OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X0,
                              double threshRotDeg = 0.0, double threshTransMm = 0.0,

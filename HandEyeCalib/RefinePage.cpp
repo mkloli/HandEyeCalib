@@ -137,12 +137,16 @@ void RefinePage::refine()
         QMessageBox::warning(this, tr("提示"), tr("请先在第4步完成求解"));
         return;
     }
-    HandEyeInput in;
+    // 有效站位筛选 + 原始站位下标映射(剔除结果要还原到工程站位, 否则会删错站)
+    std::vector<cv::Matx44d> g2b, t2c;
+    std::vector<bool> valid;
     for (const auto& s : m_proj.stations) {
-        if (!s.detectOk || !s.hasPose) continue;
-        in.gripper2base.push_back(toC(s.robotPose));
-        in.target2cam.push_back(s.T_cb);
+        g2b.push_back(toC(s.robotPose));
+        t2c.push_back(s.T_cb);
+        valid.push_back(s.detectOk && s.hasPose);
     }
+    std::vector<int> srcIdx;
+    HandEyeInput in = pickStations(g2b, t2c, valid, srcIdx);
     if (in.gripper2base.size() < 3) {
         QMessageBox::warning(this, tr("站位不足"), tr("有效站位不足 3 个"));
         return;
@@ -157,9 +161,13 @@ void RefinePage::refine()
     m_proj.handEye = toE(rep.T);
     m_proj.refined = true;
     // 把被剔除的站位从工程数据中真正移除(下次平差/求解不再使用), 保留原始数据的做法是重开工程
+    // rej.outlierIdx 是"筛选后"列表的下标 → 必须经 srcIdx 还原成工程站位下标, 否则会删错站
     if (!rej.outlierIdx.empty()) {
         std::vector<bool> drop(m_proj.stations.size(), false);
-        for (int v : rej.outlierIdx) drop[v] = true;
+        for (int v : rej.outlierIdx) {
+            const int orig = (v >= 0 && v < (int)srcIdx.size()) ? srcIdx[v] : v;
+            if (orig >= 0 && orig < (int)drop.size()) drop[orig] = true;
+        }
         std::vector<Station> kept;
         for (size_t i = 0; i < m_proj.stations.size(); ++i)
             if (!drop[i]) kept.push_back(m_proj.stations[i]);
@@ -178,7 +186,16 @@ void RefinePage::refine()
 
     m_resTable->setRowCount((int)rep.rotDeg.size());
     for (int i = 0; i < (int)rep.rotDeg.size(); ++i) {
-        m_resTable->setItem(i, 0, new QTableWidgetItem(QString("%1-%2").arg(i + 1).arg(i + 2)));
+        // 真实增量对: rep.pairI/pairJ 是 final 子集下标 → finalSrcIdx → 筛选后下标 → 工程站位号
+        int sa = i + 1, sb = i + 2;
+        if (i < (int)rep.pairI.size() && i < (int)rep.pairJ.size()) {
+            const int ai = rep.pairI[i], bi = rep.pairJ[i];
+            const int fa = (ai >= 0 && ai < (int)rej.finalSrcIdx.size()) ? rej.finalSrcIdx[ai] : ai;
+            const int fb = (bi >= 0 && bi < (int)rej.finalSrcIdx.size()) ? rej.finalSrcIdx[bi] : bi;
+            sa = (fa >= 0 && fa < (int)srcIdx.size()) ? srcIdx[fa] + 1 : fa + 1;
+            sb = (fb >= 0 && fb < (int)srcIdx.size()) ? srcIdx[fb] + 1 : fb + 1;
+        }
+        m_resTable->setItem(i, 0, new QTableWidgetItem(QString("%1-%2").arg(sa).arg(sb)));
         m_resTable->setItem(i, 1, new QTableWidgetItem(QString::number(rep.rotDeg[i], 'f', 4)));
         m_resTable->setItem(i, 2, new QTableWidgetItem(QString::number(rep.transMm[i], 'f', 3)));
         m_resTable->setItem(i, 3, new QTableWidgetItem(QString::number(rep.weight[i], 'f', 3)));

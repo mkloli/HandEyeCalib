@@ -257,8 +257,10 @@ cv::Matx44d refineRigid(const std::vector<cv::Point3f>& obs, const std::vector<c
         const Eigen::VectorXd dx = (J.transpose() * J).ldlt().solve(-J.transpose() * r);
         t += dx.head<3>();
         const double w = dx.tail<3>().norm();
+        // 雅可比是体坐标增量(∂e/∂ω = -R[p]×), 更新必须右乘: R <- R*exp([ω]×)
+        // (原先左乘 exp* R, 与雅可比不同框 → GN 发散, 板位姿完全错)
         if (w > 1e-15)
-            R = Eigen::AngleAxisd(w, dx.tail<3>().normalized()).toRotationMatrix() * R;
+            R = R * Eigen::AngleAxisd(w, dx.tail<3>().normalized()).toRotationMatrix();
         for (int rr = 0; rr < 3; ++rr) {
             for (int cc = 0; cc < 3; ++cc) T(rr, cc) = R(rr, cc);
             T(rr, 3) = t(rr);

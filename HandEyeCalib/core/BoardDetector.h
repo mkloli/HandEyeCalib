@@ -1,6 +1,7 @@
 #pragma once
 // 标定板特征检测: 棋盘格亚像素角点 / 对称圆点阵圆心
 #include <opencv2/core.hpp>
+#include <vector>
 
 namespace hc {
 
@@ -25,6 +26,10 @@ bool detectBoard(const cv::Mat& gray, const BoardParams& p, std::vector<cv::Poin
 
 // 板坐标系下特征点的 3D 坐标(mm -> 内部转 m 由调用方处理), Z=0 平面
 std::vector<cv::Point3f> boardObjectPoints(const BoardParams& p, double unitScale);
+
+// 圆点板圆半径(米)。配置里存的是"圆直径mm", 内部一律用米 → 必须走这个入口,
+// 不要在调用处手写 diameter*0.001(那是直径当半径, 会让偏心校正越修越偏)
+inline double circleRadiusMeters(const BoardParams& p) { return p.circleDiameter * 0.0005; }
 
 // 可视化叠加
 void drawBoard(cv::Mat& img, const std::vector<cv::Point2f>& pts, bool ok);

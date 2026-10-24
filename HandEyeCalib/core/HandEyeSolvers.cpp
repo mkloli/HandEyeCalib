@@ -257,6 +257,23 @@ HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand, bool allPairs
     return rep;
 }
 
+HandEyeInput pickStations(const std::vector<cv::Matx44d>& gripper2base,
+                          const std::vector<cv::Matx44d>& target2cam,
+                          const std::vector<bool>& valid,
+                          std::vector<int>& srcIdx)
+{
+    HandEyeInput out;
+    srcIdx.clear();
+    const size_t n = std::min(gripper2base.size(), target2cam.size());
+    for (size_t i = 0; i < n; ++i) {
+        if (i < valid.size() && !valid[i]) continue;
+        out.gripper2base.push_back(gripper2base[i]);
+        out.target2cam.push_back(target2cam[i]);
+        srcIdx.push_back((int)i);
+    }
+    return out;
+}
+
 FixedRotationResult solveTranslationWithFixedRotation(const HandEyeInput& in, bool eyeInHand,
                                                       const cv::Matx33d& Rfixed, bool allPairs,
                                                       const Eigen::Vector3d& priorT)

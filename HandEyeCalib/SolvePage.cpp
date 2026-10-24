@@ -3,8 +3,10 @@
 #include "ProjectData.h"
 #include "core/HandEyeSolvers.h"
 #include "core/IntrinsicsSolver.h"
+#include "core/BoardDetector.h"
 #include "core/CloudSampler.h"
 #include "core/PoseConvert.h"
+#include <algorithm>
 #include <cmath>
 #include <QLabel>
 #include <QPushButton>
@@ -54,7 +56,7 @@ SolvePage::SolvePage(CalibProject& proj, QWidget* parent)
     m_matrix->setPlaceholderText(tr("手眼矩阵 (求解后显示)"));
 
     m_resTable = new QTableWidget(0, 4);
-    m_resTable->setHorizontalHeaderLabels({ tr("站位对"), tr("旋转残差(deg)"), tr("平移残差(mm)"), tr("重投影(px)") });
+    m_resTable->setHorizontalHeaderLabels({ tr("站位对"), tr("旋转残差(deg)"), tr("平移残差(mm)"), tr("重投影max(px)") });
     m_resTable->horizontalHeader()->setStretchLastSection(true);
 
     root->addWidget(new QLabel(tr("手眼矩阵:")));
@@ -77,11 +79,21 @@ void SolvePage::solve()
 {
     const auto& st = m_proj.stations;
     // 1. 板位姿: 已有 T_cb 则用, 否则现算
-    HandEyeInput in;
-    hc::CloudSampler sampler;
+    // g2b/t2c/valid 与工程站位一一对应, 再由 pickStations 统一筛选并给出原始下标映射
+    std::vector<cv::Matx44d> g2b, t2c;
+    std::vector<bool> valid;
+    g2b.reserve(st.size());
+    t2c.reserve(st.size());
+    valid.reserve(st.size());
+    const double circleR = hc::circleRadiusMeters(m_proj.cfg.board); // 圆半径(米), 勿用直径
     for (size_t i = 0; i < st.size(); ++i) {
         const auto& s = st[i];
-        if (!s.detectOk || !s.hasPose) continue;
+        if (!s.detectOk || !s.hasPose) {
+            g2b.push_back(cv::Matx44d::eye());
+            t2c.push_back(cv::Matx44d::eye());
+            valid.push_back(false);
+            continue;
+        }
         cv::Matx44d T;
         if (m_proj.cfg.camType == CameraType::Cam2D) {
             if (!m_proj.intr.valid) {
@@ -105,16 +117,15 @@ void SolvePage::solve()
                 }
                 auto per = hc::calibrateIntrinsics(ips, ops, img.size(), m_proj.intr,
                                                    m_proj.cfg.board.type == hc::BoardType::Circles,
-                                                   m_proj.cfg.board.circleDiameter * 0.001);
+                                                   circleR);
                 double mean = 0; for (double e : per) mean += e;
                 m_health->setText(tr("内参已自动标定, rms=%1px").arg(mean / per.size(), 0, 'f', 3));
             }
             const auto objPts = hc::boardObjectPoints(m_proj.cfg.board, 0.001);
             if (m_proj.cfg.board.type == hc::BoardType::Circles) {
-                // 圆点板: 偏心透视校正迭代后取位姿
+                // 圆点板: 偏心透视校正迭代后取位姿(半径必须是圆半径, 不是直径)
                 std::vector<cv::Point2f> corrected;
-                if (!hc::correctCircleEccentricity(s.features, objPts,
-                                                   m_proj.cfg.board.circleDiameter * 0.001,
+                if (!hc::correctCircleEccentricity(s.features, objPts, circleR,
                                                    m_proj.intr, T, corrected)) {
                     QMessageBox::warning(this, tr("失败"), tr("站位 %1 偏心校正失败").arg((int)i + 1));
                     return;
@@ -131,7 +142,9 @@ void SolvePage::solve()
             }
             const_cast<Station&>(s).T_cb = T;
         } else {
-            if (!sampler.valid() && !sampler.load(s.cloudPath.toStdString(), 0, 0)) {
+            // 3D: 每站用自己的 organized 点云(不能复用上一站的采样器)
+            hc::CloudSampler sampler;
+            if (!sampler.load(s.cloudPath.toStdString(), 0, 0)) {
                 QMessageBox::warning(this, tr("失败"), tr("站位 %1 点云加载失败").arg((int)i + 1));
                 return;
             }
@@ -147,12 +160,17 @@ void SolvePage::solve()
                 QMessageBox::warning(this, tr("失败"), tr("站位 %1 有效3D特征不足").arg((int)i + 1));
                 return;
             }
-            T = hc::refineRigid(obs, model, hc::umeyama(model, obs)); // obs = T * model
+            // refineRigid 求的是 obs->model(cam->board), 初值也必须是同一方向
+            T = hc::refineRigid(obs, model, hc::umeyama(obs, model));
             const_cast<Station&>(s).T_cb = T;
         }
-        in.gripper2base.push_back(toCv(s.robotPose));
-        in.target2cam.push_back(T);
+        g2b.push_back(toCv(s.robotPose));
+        t2c.push_back(T);
+        valid.push_back(true);
     }
+    // 有效站位筛选 + 原始站位下标映射(防止后续把求解结果对错站位)
+    std::vector<int> srcIdx;
+    HandEyeInput in = pickStations(g2b, t2c, valid, srcIdx);
     if (in.gripper2base.size() < 3) {
         QMessageBox::warning(this, tr("站位不足"), tr("有效站位(检测OK+有位姿)不足 3 个"));
         return;
@@ -225,11 +243,15 @@ void SolvePage::solve()
 
     m_resTable->setRowCount((int)rep.pairRotDeg.size());
     for (int i = 0; i < (int)rep.pairRotDeg.size(); ++i) {
-        const int stIdx = i; // 与增量对应对齐
-        m_resTable->setItem(i, 0, new QTableWidgetItem(QString("%1-%2").arg(stIdx + 1).arg(stIdx + 2)));
+        // 站位对用求解器给出的真实对(pairI/pairJ), 并经 srcIdx 还原成工程站位号
+        const int ai = rep.pairI[i], bi = rep.pairJ[i];
+        const int sa = (ai >= 0 && ai < (int)srcIdx.size()) ? srcIdx[ai] + 1 : ai + 1;
+        const int sb = (bi >= 0 && bi < (int)srcIdx.size()) ? srcIdx[bi] + 1 : bi + 1;
+        m_resTable->setItem(i, 0, new QTableWidgetItem(QString("%1-%2").arg(sa).arg(sb)));
         m_resTable->setItem(i, 1, new QTableWidgetItem(QString::number(rep.pairRotDeg[i], 'f', 4)));
         m_resTable->setItem(i, 2, new QTableWidgetItem(QString::number(rep.pairTransMm[i], 'f', 3)));
-        const double re = stIdx + 1 < (int)st.size() ? st[stIdx + 1].reprojErr : 0;
-        m_resTable->setItem(i, 3, new QTableWidgetItem(QString::number(re, 'f', 3)));
+        const double ea = (sa - 1 >= 0 && sa - 1 < (int)st.size()) ? st[sa - 1].reprojErr : 0;
+        const double eb = (sb - 1 >= 0 && sb - 1 < (int)st.size()) ? st[sb - 1].reprojErr : 0;
+        m_resTable->setItem(i, 3, new QTableWidgetItem(QString::number(std::max(ea, eb), 'f', 3)));
     }
 }
