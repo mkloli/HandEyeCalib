@@ -21,6 +21,27 @@ moc/rcc 由 vcxproj 内自定义构建步骤驱动（Qt bin 路径写在工程�
 
 ---
 
+## 直接运行（免编译）
+
+`release/` 目录是编译好的 Release | x64 发布版，**已自带 Qt 5.14.2 与 OpenCV 3.4.4 运行库**：
+
+```
+release/
+├─ HandEyeCalib.exe                 主程序
+├─ Qt5Core.dll / Qt5Gui.dll / Qt5Widgets.dll
+├─ opencv_world344.dll              OpenCV 运行库
+├─ platforms/qwindows.dll           Qt 平台插件
+└─ styles/qwindowsvistastyle.dll    Qt 风格插件
+```
+
+换一台 Windows x64 机器：把**整个 `release/` 文件夹**拷过去，双击 `HandEyeCalib.exe` 即可运行，
+不需要装 Qt / OpenCV / Visual Studio。
+
+> 调试符号 `HandEyeCalib.pdb`（55MB）未入库，需要时用源码重新编译生成。
+> 重新编译后如需更新发布版：`x64\Release` → `release\` 覆盖（除 pdb）。
+
+---
+
 ## 使用手册（六步向导）
 
 界面为左侧步骤条 + 右侧工作区，顶部工具栏（切换主题 / 新建工程 / 打开工程 / 保存工程），底部状态栏常显当前标定模式与单位。任何步骤可回退重做不丢数据。

@@ -39,3 +39,11 @@ sim/**/*.obj
 *.obj
 *.ilk
 *.exe
+
+# 发布版(可直接运行的 Release 包: exe + Qt/OpenCV 运行库, 不含 pdb)
+# 放在最后, 以便覆盖上面的 *.dll / *.exe 排除规则
+!release/
+!release/**
+!release/*.exe
+!release/*.dll
+!release/**/*.dll
