@@ -43,6 +43,9 @@ struct BaParams {
     double fx, fy, cx, cy, k1, k2, p1, p2;
     // 每站板位姿 (cam->board)
     std::vector<Eigen::Matrix4d> boards;
+    // 每站机器人位姿小修正 dG (左乘在 G 上, 平移 mm/旋转 deg 量纲在残差处统一):
+    // 机器人重复定位误差 ±0.1mm 级, 不建模会被 BA 吸收进手眼/内参 -- M3
+    std::vector<Eigen::Matrix4d> dG;
     bool optIntr;
 };
 
@@ -113,6 +116,7 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
     P.p1 = intr.dist.total() > 2 ? intr.dist.at<double>(2) : 0;
     P.p2 = intr.dist.total() > 3 ? intr.dist.at<double>(3) : 0;
     P.optIntr = optimizeIntr && N >= 10; // 站位少时内参病态, 强制关
+    P.dG.assign(N, Eigen::Matrix4d::Identity());
     Intrinsics tmp = intr;
     // 每站板位姿初值: PnP
     P.boards.resize(N);
@@ -175,12 +179,17 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
     out.rmsBefore = rms0;
 
     // ---- LM (数值雅可比, 稠密) ----
-    // 参数布局: [手眼 w3 t3] [内参 8 (可选)] [板位姿 6*N]
+    // 参数布局: [手眼 w3 t3] [内参 8 (可选)] [板位姿 6*N] [机器人位姿修正 6*N]
     const int nIntr = P.optIntr ? 8 : 0;
-    const int nParam = 6 + nIntr + 6 * N;
-    const int nResid = N * nFeat * 2 + (N - 1) * 6; // 重投影 + 手眼链约束
+    const int nParam = 6 + nIntr + 6 * N * 2;
+    // 手眼链约束用全连接对 N(N-1)/2 (与主流程一致, 相邻对浪费信息),
+    // 另加每站机器人修正的正则残差 6*N (把修正量拉向 0, 尺度 0.5mm/0.05deg)
+    const int nChain = N * (N - 1) / 2;
+    const int nResid = N * nFeat * 2 + nChain * 6 + 6 * N;
     const double eps = 1e-7;
     double lambda = 1e-3;
+    const double regTransMm = 0.5;   // 修正量 1σ 先验: 0.5mm(典型机器人重复定位)
+    const double regRotDeg = 0.05;   // 0.05deg
 
     auto paramDelta = [&](BaParams& P2, const Eigen::VectorXd& dp) {
         P2 = P;
@@ -208,6 +217,17 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
             P2.boards[i].topLeftCorner<3, 3>() = Rb;
             P2.boards[i].block<3, 1>(0, 3) = tb;
         }
+        base += 6 * N;
+        for (int i = 0; i < N; ++i) {
+            Eigen::Matrix3d Rg = P.dG[i].topLeftCorner<3, 3>();
+            Eigen::Vector3d tg = P.dG[i].block<3, 1>(0, 3);
+            tg += dp.segment<3>(base + i * 6);
+            const double wg = dp.segment<3>(base + i * 6 + 3).norm();
+            if (wg > 1e-15)
+                Rg = Eigen::AngleAxisd(wg, dp.segment<3>(base + i * 6 + 3).normalized()).toRotationMatrix() * Rg;
+            P2.dG[i].topLeftCorner<3, 3>() = Rg;
+            P2.dG[i].block<3, 1>(0, 3) = tg;
+        }
     };
 
     auto fullResid = [&](const BaParams& P, Eigen::VectorXd& r, Eigen::VectorXd* wgt) {
@@ -220,16 +240,25 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
                 r(row++) = p[0] - imagePoints[i][j].x;
                 r(row++) = p[1] - imagePoints[i][j].y;
             }
-        // 手眼链约束: M_i = G_i * X * B_i, 相邻 M_i * M_{i-1}^-1 ≈ I
+        // 手眼链约束(全连接): M_i = G_i' * X * B_i, 所有 M_i 应一致(板在世界系固定)
+        // G_i' = dG_i * G_i (每站修正)
         std::vector<Eigen::Matrix4d> M(N);
         for (int i = 0; i < N; ++i)
-            M[i] = G[i] * P.X * P.boards[i];
-        for (int i = 1; i < N; ++i) {
-            const Eigen::Matrix4d D = M[i] * M[i - 1].inverse();
-            Eigen::Matrix3d Elog = D.topLeftCorner<3, 3>();
-            Eigen::AngleAxisd aa(Elog);
-            r.segment<3>(row) = aa.angle() * aa.axis() * 180.0 / M_PI;
-            r.segment<3>(row + 3) = D.block<3, 1>(0, 3) * 1000.0;
+            M[i] = P.dG[i] * G[i] * P.X * P.boards[i];
+        for (int i = 0; i < N; ++i)
+            for (int j = i + 1; j < N; ++j) {
+                const Eigen::Matrix4d D = M[j] * M[i].inverse();
+                const Eigen::Matrix3d Elog = D.topLeftCorner<3, 3>();
+                const Eigen::AngleAxisd aa(Elog);
+                r.segment<3>(row) = aa.angle() * aa.axis() * 180.0 / M_PI;
+                r.segment<3>(row + 3) = D.block<3, 1>(0, 3) * 1000.0;
+                row += 6;
+            }
+        // 机器人修正正则: 修正量本身作为残差(拉向 0), deg/mm 量纲
+        for (int i = 0; i < N; ++i) {
+            const Eigen::AngleAxisd aa(P.dG[i].topLeftCorner<3, 3>());
+            r.segment<3>(row) = aa.angle() * aa.axis() * 180.0 / M_PI / regRotDeg;
+            r.segment<3>(row + 3) = P.dG[i].block<3, 1>(0, 3) * 1000.0 / regTransMm;
             row += 6;
         }
         (void)wgt;
@@ -253,11 +282,13 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
     for (int iter = 0; iter < 60; ++iter) {
         Eigen::VectorXd r(nResid);
         fullResid(P, r, nullptr);
-        // 权重
+        // 权重: 重投影/链约束用 Cauchy 核; 末尾 6*N 的机器人修正正则不用核(先验即二次型)
+        const int regStart = N * nFeat * 2 + nChain * 6;
         Eigen::VectorXd w(nResid);
         for (int k = 0; k < nResid; ++k) {
+            if (k >= regStart) { w(k) = 1.0; continue; }
             const double rn = std::abs(r(k));
-            const double cc = (k < N * nFeat * 2) ? c : 0.5; // 手Eye约束用 0.5(deg/mm) 核
+            const double cc = (k < N * nFeat * 2) ? c : 0.5; // 链约束用 0.5(deg/mm) 核
             w(k) = 1.0 / (1.0 + (rn * rn) / (cc * cc));
         }
         // 雅可比 (数值, 逐参数)
@@ -292,6 +323,7 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
             double s = 0;
             for (int k = 0; k < nResid; ++k) {
                 const double rn = std::abs(rx(k));
+                if (k >= regStart) { s += 0.5 * rn * rn; continue; }
                 const double cc = (k < N * nFeat * 2) ? c : 0.5;
                 const double wk = 1.0 / (1.0 + (rn * rn) / (cc * cc));
                 s += 0.5 * wk * rn * rn;
@@ -329,6 +361,16 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
     out.dist = (cv::Mat_<double>(1, 5) << P.k1, P.k2, P.p1, P.p2, 0);
     out.boards.resize(N);
     for (int i = 0; i < N; ++i) out.boards[i] = toC(P.boards[i]);
+    // 机器人修正统计
+    for (int i = 0; i < N; ++i) {
+        const Eigen::AngleAxisd aa(P.dG[i].topLeftCorner<3, 3>());
+        const double rt = aa.angle() * 180.0 / M_PI;
+        const double tt = P.dG[i].block<3, 1>(0, 3).norm() * 1000.0;
+        out.dGmaxRotDeg = std::max(out.dGmaxRotDeg, rt);
+        out.dGmaxTransMm = std::max(out.dGmaxTransMm, tt);
+        out.dGrmsTransMm += tt * tt;
+    }
+    out.dGrmsTransMm = std::sqrt(out.dGrmsTransMm / std::max(1, N));
     out.ok = true;
     return out;
 }

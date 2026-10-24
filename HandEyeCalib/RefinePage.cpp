@@ -97,11 +97,11 @@ void RefinePage::jointRefine()
                "请使用上方的「平差与粗差剔除」(已适配锁定旋转模式)。"));
         return;
     }
-    // 收集数据
+    // 收集数据(跳过被剔除站位)
     std::vector<cv::Matx44d> g2b;
     std::vector<std::vector<cv::Point2f>> imgPts;
     for (const auto& s : m_proj.stations) {
-        if (!s.detectOk || !s.hasPose) continue;
+        if (!s.detectOk || !s.hasPose || s.excluded) continue;
         g2b.push_back(toC(s.robotPose));
         imgPts.push_back(s.features);
     }
@@ -127,12 +127,15 @@ void RefinePage::jointRefine()
         m_proj.intr.dist = ba.dist.clone();
     }
     const double dRms = ba.rmsBefore - ba.rmsAfter;
-    m_baSummary->setText(tr("联合 BA 完成: 重投影 rms %1 → %2 px (降 %3%%), 迭代 %4 次%5")
-                             .arg(ba.rmsBefore, 0, 'f', 3).arg(ba.rmsAfter, 0, 'f', 3)
-                             .arg(dRms / std::max(1e-9, ba.rmsBefore) * 100, 0, 'f', 1)
-                             .arg(ba.nIter)
-                             .arg(m_baIntrChk->isChecked() ? tr(", 内参已同步更新") : QString()));
-    // 刷新矩阵显示
+    m_baSummary->setText(tr("联合 BA 完成: 重投影 rms %1 -> %2 px (降  %3%%), 迭代  %4  次%5\n机器人位姿修正: 平移 rms %6mm (最大 %7mm), 旋转最大 %8deg")
+                              .arg(ba.rmsBefore, 0, 'f', 3).arg(ba.rmsAfter, 0, 'f', 3)
+                              .arg(dRms / std::max(1e-9, ba.rmsBefore) * 100, 0, 'f', 1)
+                              .arg(ba.nIter)
+                              .arg(m_baIntrChk->isChecked() ? tr(", 内参已同步更新") : QString())
+                              .arg(ba.dGrmsTransMm, 0, 'f', 3)
+                              .arg(ba.dGmaxTransMm, 0, 'f', 3)
+                              .arg(ba.dGmaxRotDeg, 0, 'f', 4));
+// 刷新矩阵显示
     const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
     Eigen::Matrix4d T = m_proj.handEye;
     for (int r = 0; r < 3; ++r) T(r, 3) *= k;
@@ -151,7 +154,7 @@ void RefinePage::refine()
     for (const auto& s : m_proj.stations) {
         g2b.push_back(toC(s.robotPose));
         t2c.push_back(s.T_cb);
-        valid.push_back(s.detectOk && s.hasPose);
+        valid.push_back(s.detectOk && s.hasPose && !s.excluded);
     }
     std::vector<int> srcIdx;
     HandEyeInput in = pickStations(g2b, t2c, valid, srcIdx);
@@ -186,18 +189,14 @@ void RefinePage::refine()
     const auto& rep = rej.final;
     m_proj.handEye = toE(rep.T);
     m_proj.refined = true;
-    // 把被剔除的站位从工程数据中真正移除(下次平差/求解不再使用), 保留原始数据的做法是重开工程
-    // rej.outlierIdx 是"筛选后"列表的下标 → 必须经 srcIdx 还原成工程站位下标, 否则会删错站
+    // M2 非破坏性剔除: 标记 excluded 而非删除, 原始数据保留在工程里, 可在数据页恢复
+    // rej.outlierIdx 是"筛选后"列表的下标 → 必须经 srcIdx 还原成工程站位下标, 否则会标错站
     if (!rej.outlierIdx.empty()) {
-        std::vector<bool> drop(m_proj.stations.size(), false);
         for (int v : rej.outlierIdx) {
             const int orig = (v >= 0 && v < (int)srcIdx.size()) ? srcIdx[v] : v;
-            if (orig >= 0 && orig < (int)drop.size()) drop[orig] = true;
+            if (orig >= 0 && orig < (int)m_proj.stations.size())
+                m_proj.stations[orig].excluded = true;
         }
-        std::vector<Station> kept;
-        for (size_t i = 0; i < m_proj.stations.size(); ++i)
-            if (!drop[i]) kept.push_back(m_proj.stations[i]);
-        m_proj.stations = std::move(kept);
     }
 
     m_summary->setText(tr("平差完成: 剔除 %1 个粗差站位, 残差 rms = 旋转 %2° / 平移 %3mm (迭代 %4 次)")

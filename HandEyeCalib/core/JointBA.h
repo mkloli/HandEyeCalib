@@ -16,6 +16,10 @@ struct JointBaResult {
     double rmsBefore = 0;            // 优化前重投影 rms (px)
     double rmsAfter = 0;             // 优化后重投影 rms (px)
     int nIter = 0;
+    // 每站机器人位姿修正量统计(M3): BA 吸收的机器人重复定位误差, mm/deg
+    double dGmaxTransMm = 0;         // 最大平移修正
+    double dGmaxRotDeg = 0;          // 最大旋转修正
+    double dGrmsTransMm = 0;         // 平移修正 rms
 };
 
 // 联合 BA (2D 路径):

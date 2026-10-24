@@ -31,6 +31,7 @@ struct Station {
     Eigen::Matrix4d robotPose = Eigen::Matrix4d::Identity(); // base->flange (m)
     QString poseRaw;            // 原始位姿文本
     bool hasImage = false, hasPose = false, detectOk = false;
+    bool excluded = false;      // 被平差判定粗差剔除(非破坏: 保留数据, 求解/平差自动跳过, 可恢复)
     std::vector<cv::Point2f> features;      // 检测特征(亚像素; 多帧时为平均值)
     cv::Matx44d T_cb;                      // cam->board
     double reprojErr = 0.0;                 // px 或 3D 残差 mm

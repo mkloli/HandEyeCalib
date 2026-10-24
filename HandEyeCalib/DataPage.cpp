@@ -13,6 +13,7 @@
 #include <QHeaderView>
 #include <QCheckBox>
 #include <QFileInfo>
+#include <QMenu>
 #include <QRegularExpression>
 #include <QMap>
 #include <QPainter>
@@ -207,6 +208,21 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     connect(btnPose, &QPushButton::clicked, this, &DataPage::importPoses);
     connect(m_detectBtn, &QPushButton::clicked, this, &DataPage::detectAll);
     connect(m_list, &QListWidget::currentRowChanged, this, &DataPage::currentStationChanged);
+    // 右键菜单: 手动剔除/恢复站位(非破坏, excluded 只影响求解/平差)
+    m_list->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_list, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const int row = m_list->currentRow();
+        if (row < 0 || row >= (int)m_proj.stations.size()) return;
+        QMenu menu(this);
+        const bool ex = m_proj.stations[row].excluded;
+        QAction* act = menu.addAction(ex ? tr("恢复该站位(参与求解)")
+                                         : tr("剔除该站位(不参与求解, 数据保留)"));
+        connect(act, &QAction::triggered, this, [this, row, ex]() {
+            m_proj.stations[row].excluded = !ex;
+            reload();
+        });
+        menu.exec(m_list->viewport()->mapToGlobal(pos));
+    });
 }
 
 void DataPage::reload()
@@ -216,7 +232,8 @@ void DataPage::reload()
     for (size_t i = 0; i < m_proj.stations.size(); ++i) {
         const auto& st = m_proj.stations[i];
         QString label = QString("%1  ").arg((int)i + 1);
-        if (st.detectOk) label += tr("[检测OK] ");
+        if (st.excluded) label += tr("[已剔除] ");
+        else if (st.detectOk) label += tr("[检测OK] ");
         else if (st.hasImage) label += st.features.empty() ? tr("[未检测] ") : tr("[失败] ");
         if (st.framesUsed > 1)
             label += tr("[%1帧 ±%2px] ").arg(st.framesUsed).arg(st.frameDevPx, 0, 'f', 2);

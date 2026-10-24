@@ -89,6 +89,7 @@ bool saveProject(const CalibProject& proj, const QString& path)
             so["reprojErr"] = s.reprojErr;
         }
         so["detectOk"] = s.detectOk;
+        so["excluded"] = s.excluded;
         stArr.append(so);
     }
     root["stations"] = stArr;
@@ -152,6 +153,7 @@ bool loadProject(CalibProject& proj, const QString& path, QString* err)
         s.hasPose = so["hasPose"].toBool(false);
         s.robotPose = matFromJson(so["robotPose"].toObject());
         s.detectOk = so["detectOk"].toBool(false);
+        s.excluded = so["excluded"].toBool(false);
         s.hasImage = !s.imagePath.isEmpty() || !s.cloudPath.isEmpty();
         if (s.detectOk) {
             const QJsonArray pts = so["features"].toArray();

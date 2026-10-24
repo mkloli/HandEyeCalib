@@ -36,6 +36,7 @@ powershell -ExecutionPolicy Bypass -File sim\run_regression.ps1 -Only sim_idxmap
 |---|---|
 | `sim_h1h2` | 锁定旋转模式的粗差剔除（`rejectOutliersFixedRotation`：精确命中坏站、final 旋转不偏离 Rfixed）+ 位姿-图像错位自检（`checkPoseAlignment`：正确配对不误报、错位 +1 站检出且方向正确） |
 | `sim_m1m4` | 第4步鲁棒链路（闭式→平差→站位级剔除，坏站 2.46→0.10mm）+ LOO 不确定度（95% 区间覆盖真值误差、站多 σ 小、<6 站不估计） |
+| `sim_m2m3` | 非破坏性剔除语义（excluded 跳过求解、剔除坏站 3.07→0.11mm）+ BA 机器人位姿修正（0.594→0.113mm，修正量与注入噪声吻合、dG 统计合理） |
 | `sim_ecc_gui` | 圆点板偏心校正走 `circleRadiusMeters()` 统一入口；断言正确半径优于不校正、且优于"直径当半径"旧错法 |
 | `sim_idxmap` | 站位索引映射：一站检测失败 + 一站粗差，断言剔除结果还原到正确原始站位、残差表增量对映射正确 |
 | `sim_3dpath` | 3D 路径：刚体精化从扰动初值收敛、`umeyama` 初值方向、每站独立点云加载 |

@@ -90,7 +90,7 @@ void SolvePage::solve()
     const double circleR = hc::circleRadiusMeters(m_proj.cfg.board); // 圆半径(米), 勿用直径
     for (size_t i = 0; i < st.size(); ++i) {
         const auto& s = st[i];
-        if (!s.detectOk || !s.hasPose) {
+        if (!s.detectOk || !s.hasPose || s.excluded) {
             g2b.push_back(cv::Matx44d::eye());
             t2c.push_back(cv::Matx44d::eye());
             valid.push_back(false);
