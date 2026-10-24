@@ -30,3 +30,7 @@ Thumbs.db
 
 sim/*.exe
 sim/*.obj
+*.ilk
+*.exe
+*.pdb
+*.obj

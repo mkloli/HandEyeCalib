@@ -1,6 +1,8 @@
 #include "RefinePage.h"
 #include "ProjectData.h"
 #include "core/HandEyeRefiner.h"
+#include "core/JointBA.h"
+#include "core/BoardDetector.h"
 #include "core/PoseConvert.h"
 #include <QPushButton>
 #include <QLabel>
@@ -10,6 +12,8 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QCheckBox>
+#include <QApplication>
 #include <vector>
 
 static Eigen::Matrix4d toE(const cv::Matx44d& m)
@@ -39,6 +43,19 @@ RefinePage::RefinePage(CalibProject& proj, QWidget* parent)
     top->addWidget(m_summary, 1);
     root->addLayout(top);
 
+    // 可选: 联合光束法平差(手眼+内参+各站板位姿联合优化)
+    auto* baRow = new QHBoxLayout;
+    m_baBtn = new QPushButton(tr("联合光束法平差(可选)"));
+    m_baBtn->setToolTip(tr("手眼 + 内参 + 各站板位姿联合优化重投影误差\n适用于内参可能不准或追求极限精度的场景\n(2D 模式; 3D 模式无内参环节, 收益小)"));
+    m_baIntrChk = new QCheckBox(tr("同时优化内参"));
+    m_baIntrChk->setChecked(true);
+    m_baIntrChk->setToolTip(tr("站位 ≥10 时建议勾选; 站位少时内参病态, 自动强制关闭"));
+    m_baSummary = new QLabel;
+    baRow->addWidget(m_baBtn);
+    baRow->addWidget(m_baIntrChk);
+    baRow->addWidget(m_baSummary, 1);
+    root->addLayout(baRow);
+
     m_resTable = new QTableWidget(0, 5);
     m_resTable->setHorizontalHeaderLabels({ tr("增量对"), tr("旋转残差(deg)"), tr("平移残差(mm)"), tr("权重"), tr("状态") });
     m_resTable->horizontalHeader()->setStretchLastSection(true);
@@ -51,13 +68,67 @@ RefinePage::RefinePage(CalibProject& proj, QWidget* parent)
     root->addWidget(m_resTable, 1);
     root->addWidget(m_matrix);
     connect(m_refineBtn, &QPushButton::clicked, this, &RefinePage::refine);
+    connect(m_baBtn, &QPushButton::clicked, this, &RefinePage::jointRefine);
 }
 
 void RefinePage::refresh()
 {
     m_summary->setText(tr("未平差"));
+    m_baSummary->clear();
     m_resTable->setRowCount(0);
     m_matrix->clear();
+}
+
+void RefinePage::jointRefine()
+{
+    if (!m_proj.solved) {
+        QMessageBox::warning(this, tr("提示"), tr("请先在第4步完成求解"));
+        return;
+    }
+    if (m_proj.cfg.camType != CameraType::Cam2D) {
+        QMessageBox::information(this, tr("提示"), tr("3D 结构光路径无内参环节, 联合 BA 收益小, 不建议使用"));
+        return;
+    }
+    // 收集数据
+    std::vector<cv::Matx44d> g2b;
+    std::vector<std::vector<cv::Point2f>> imgPts;
+    for (const auto& s : m_proj.stations) {
+        if (!s.detectOk || !s.hasPose) continue;
+        g2b.push_back(toC(s.robotPose));
+        imgPts.push_back(s.features);
+    }
+    if (g2b.size() < 5) {
+        QMessageBox::warning(this, tr("站位不足"), tr("联合 BA 建议至少 5 个有效站位"));
+        return;
+    }
+    const auto objPts = hc::boardObjectPoints(m_proj.cfg.board, 0.001);
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const auto ba = hc::jointBundleAdjust(m_proj.intr, toC(m_proj.handEye), g2b, imgPts, objPts,
+                                          m_proj.cfg.mode == CalibMode::EyeInHand,
+                                          m_baIntrChk->isChecked(), 0.0);
+    QApplication::restoreOverrideCursor();
+    if (!ba.ok) {
+        QMessageBox::warning(this, tr("联合 BA 失败"), QString::fromStdString(ba.error));
+        return;
+    }
+    m_proj.handEye = toE(ba.handEye);
+    m_proj.refined = true;
+    if (m_baIntrChk->isChecked()) {
+        // 内参被优化, 更新工程内参供后续使用
+        m_proj.intr.K = ba.K.clone();
+        m_proj.intr.dist = ba.dist.clone();
+    }
+    const double dRms = ba.rmsBefore - ba.rmsAfter;
+    m_baSummary->setText(tr("联合 BA 完成: 重投影 rms %1 → %2 px (降 %3%%), 迭代 %4 次%5")
+                             .arg(ba.rmsBefore, 0, 'f', 3).arg(ba.rmsAfter, 0, 'f', 3)
+                             .arg(dRms / std::max(1e-9, ba.rmsBefore) * 100, 0, 'f', 1)
+                             .arg(ba.nIter)
+                             .arg(m_baIntrChk->isChecked() ? tr(", 内参已同步更新") : QString()));
+    // 刷新矩阵显示
+    const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
+    Eigen::Matrix4d T = m_proj.handEye;
+    for (int r = 0; r < 3; ++r) T(r, 3) *= k;
+    m_matrix->setPlainText(QString::fromStdString(hc::matrixToString(T, 6)));
 }
 
 void RefinePage::refine()

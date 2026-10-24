@@ -103,6 +103,7 @@
     <ClCompile Include="core\HandEyeSolvers.cpp" />
     <ClCompile Include="core\CloudSampler.cpp" />
     <ClCompile Include="core\HandEyeRefiner.cpp" />
+    <ClCompile Include="core\JointBA.cpp" />
     <ClCompile Include="io\ProjectIO.cpp" />
     <ClCompile Include="SolvePage.cpp" />
     <ClCompile Include="RefinePage.cpp" />
@@ -126,6 +127,7 @@
     <ClInclude Include="core\HandEyeSolvers.h" />
     <ClInclude Include="core\CloudSampler.h" />
     <ClInclude Include="core\HandEyeRefiner.h" />
+    <ClInclude Include="core\JointBA.h" />
     <ClInclude Include="io\ProjectIO.h" />
     <None Include="themes\light.qss" />
     <None Include="themes\dark.qss" />
