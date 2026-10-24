@@ -26,13 +26,16 @@ struct AppConfig {
 
 struct Station {
     QString imagePath;          // 2D: 图片; 3D: RGB 对齐图
+    std::vector<QString> frames; // 同站位附加帧(可选, 同姿态多帧平均)
     QString cloudPath;          // 3D: organized 点云(PLY/PCD)
     Eigen::Matrix4d robotPose = Eigen::Matrix4d::Identity(); // base->flange (m)
     QString poseRaw;            // 原始位姿文本
     bool hasImage = false, hasPose = false, detectOk = false;
-    std::vector<cv::Point2f> features;      // 检测特征(亚像素)
+    std::vector<cv::Point2f> features;      // 检测特征(亚像素; 多帧时为平均值)
     cv::Matx44d T_cb;                      // cam->board
     double reprojErr = 0.0;                 // px 或 3D 残差 mm
+    int framesUsed = 0;                     // 参与平均的帧数(0/1=单帧)
+    double frameDevPx = 0.0;                // 多帧特征间最大偏差(px), 反映稳定性
 };
 
 struct CalibProject {

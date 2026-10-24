@@ -69,6 +69,11 @@ bool saveProject(const CalibProject& proj, const QString& path)
     for (const auto& s : proj.stations) {
         QJsonObject so;
         so["image"] = s.imagePath;
+        QJsonArray framesArr;
+        for (const auto& f : s.frames) framesArr.append(f);
+        so["frames"] = framesArr;
+        so["framesUsed"] = s.framesUsed;
+        so["frameDevPx"] = s.frameDevPx;
         so["cloud"] = s.cloudPath;
         so["poseRaw"] = s.poseRaw;
         so["hasPose"] = s.hasPose;
@@ -139,6 +144,9 @@ bool loadProject(CalibProject& proj, const QString& path, QString* err)
         const QJsonObject so = v.toObject();
         Station s;
         s.imagePath = so["image"].toString();
+        for (const auto& v : so["frames"].toArray()) s.frames.push_back(v.toString());
+        s.framesUsed = so["framesUsed"].toInt(0);
+        s.frameDevPx = so["frameDevPx"].toDouble(0.0);
         s.cloudPath = so["cloud"].toString();
         s.poseRaw = so["poseRaw"].toString();
         s.hasPose = so["hasPose"].toBool(false);

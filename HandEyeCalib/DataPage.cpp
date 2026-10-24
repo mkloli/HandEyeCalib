@@ -11,6 +11,11 @@
 #include <QHBoxLayout>
 #include <QMessageBox>
 #include <QHeaderView>
+#include <QCheckBox>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QMap>
+#include <algorithm>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <filesystem>
@@ -29,9 +34,13 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     auto* btnImg = new QPushButton(tr("导入图片/点云"));
     auto* btnPose = new QPushButton(tr("导入位姿CSV"));
     m_detectBtn = new QPushButton(tr("全部检测"));
+    m_multiFrameChk = new QCheckBox(tr("同站多帧"));
+    m_multiFrameChk->setToolTip(tr("按文件名分组: S01_f1.png / S01_f2.png 视为同一站位, 检测后逐特征取均值\n"
+                                   "支持后缀 _f1 / _frame1 (大小写不限); 特征噪声按 1/√N 降低"));
     btnRow->addWidget(btnImg);
     btnRow->addWidget(btnPose);
     btnRow->addWidget(m_detectBtn);
+    btnRow->addWidget(m_multiFrameChk);
     m_list = new QListWidget;
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     leftL->addLayout(btnRow);
@@ -83,6 +92,8 @@ void DataPage::reload()
         QString label = QString("%1  ").arg((int)i + 1);
         if (st.detectOk) label += tr("[检测OK] ");
         else if (st.hasImage) label += st.features.empty() ? tr("[未检测] ") : tr("[失败] ");
+        if (st.framesUsed > 1)
+            label += tr("[%1帧 ±%2px] ").arg(st.framesUsed).arg(st.frameDevPx, 0, 'f', 2);
         if (st.hasImage) label += fs::path(st.imagePath.toStdWString()).filename().string().c_str();
         m_list->addItem(label);
         int r = m_poseTable->rowCount();
@@ -98,15 +109,39 @@ void DataPage::reload()
     m_hint->setText(tr("建议 ≥10 站, 旋转覆盖 ≥30°; 当前 %1 站").arg((int)m_proj.stations.size()));
 }
 
+// 多帧分组键: 去掉扩展名与 _f<N>/_frame<N> 后缀 (大小写不限)
+static QString frameGroupKey(const QString& path)
+{
+    QString base = QFileInfo(path).completeBaseName();
+    static const QRegularExpression re("(.*?)[-_]f(?:rame)?\\d+$",
+                                       QRegularExpression::CaseInsensitiveOption);
+    const auto m = re.match(base);
+    if (m.hasMatch() && !m.captured(1).isEmpty())
+        base = m.captured(1);
+    return QFileInfo(path).absolutePath() + "/" + base;
+}
+
 void DataPage::importImages()
 {
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("选择图片/点云文件"),
         QString(), tr("图像 (*.png *.bmp *.jpg *.jpeg *.tif);;点云 (*.ply *.pcd);;全部 (*.*)"));
     if (files.isEmpty()) return;
+    const bool multiFrame = m_multiFrameChk && m_multiFrameChk->isChecked();
     int added = 0;
+    // 多帧模式: 按分组键归并到同一 Station
+    QMap<QString, int> groupIndex;
     for (const auto& f : files) {
+        const bool isCloud = f.endsWith(".ply", Qt::CaseInsensitive) || f.endsWith(".pcd", Qt::CaseInsensitive);
+        const QString key = multiFrame ? frameGroupKey(f) : f;
+        if (multiFrame && groupIndex.contains(key)) {
+            Station& st = m_proj.stations[groupIndex[key]];
+            if (isCloud) st.cloudPath = f;
+            else st.frames.push_back(f);
+            st.hasImage = true;
+            continue;
+        }
         Station st;
-        if (f.endsWith(".ply", Qt::CaseInsensitive) || f.endsWith(".pcd", Qt::CaseInsensitive)) {
+        if (isCloud) {
             st.cloudPath = f;
             // 3D 模式: 同名图片为对齐RGB
             QString img = f; img.chop(4);
@@ -118,10 +153,22 @@ void DataPage::importImages()
         }
         st.hasImage = !st.imagePath.isEmpty() || !st.cloudPath.isEmpty();
         m_proj.stations.push_back(st);
+        if (multiFrame) groupIndex[key] = (int)m_proj.stations.size() - 1;
         ++added;
     }
     reload();
-    if (added) QMessageBox::information(this, tr("导入"), tr("已添加 %1 个站位").arg(added));
+    if (added) {
+        int multi = 0, maxFrames = 0;
+        for (const auto& s : m_proj.stations) {
+            const int n = 1 + (int)s.frames.size();
+            if (n > 1) ++multi;
+            maxFrames = std::max(maxFrames, n);
+        }
+        QString msg = tr("已添加 %1 个站位").arg(added);
+        if (multiFrame && multi)
+            msg += tr("（其中 %1 个站位含多帧，最多 %2 帧/站）").arg(multi).arg(maxFrames);
+        QMessageBox::information(this, tr("导入"), msg);
+    }
 }
 
 void DataPage::importPoses()
@@ -152,18 +199,56 @@ void DataPage::importPoses()
 
 void DataPage::detectAll()
 {
-    int ok = 0, fail = 0;
+    int ok = 0, fail = 0, nMulti = 0;
+    double sumDev = 0;
     for (auto& st : m_proj.stations) {
         st.features.clear();
         st.detectOk = false;
-        if (st.imagePath.isEmpty()) { ++fail; continue; }
-        cv::Mat img = cv::imread(st.imagePath.toStdString(), cv::IMREAD_GRAYSCALE);
-        if (img.empty()) { ++fail; continue; }
-        st.detectOk = hc::detectBoard(img, m_proj.cfg.board, st.features);
-        st.detectOk ? ++ok : ++fail;
+        st.framesUsed = 0;
+        st.frameDevPx = 0.0;
+        // 收集本站所有帧(首帧 + 附加帧)
+        std::vector<QString> allFrames;
+        if (!st.imagePath.isEmpty()) allFrames.push_back(st.imagePath);
+        for (const auto& f : st.frames) allFrames.push_back(f);
+        if (allFrames.empty()) { ++fail; continue; }
+        // 逐帧检测
+        std::vector<std::vector<cv::Point2f>> perFrame;
+        for (const auto& f : allFrames) {
+            cv::Mat img = cv::imread(f.toStdString(), cv::IMREAD_GRAYSCALE);
+            if (img.empty()) continue;
+            std::vector<cv::Point2f> pts;
+            if (hc::detectBoard(img, m_proj.cfg.board, pts) && !pts.empty())
+                perFrame.push_back(std::move(pts));
+        }
+        if (perFrame.empty()) { ++fail; continue; }
+        // 一致性校验: 帧间特征数必须一致(否则不参与平均)
+        const size_t np = perFrame[0].size();
+        std::vector<std::vector<cv::Point2f>> used;
+        for (auto& p : perFrame)
+            if (p.size() == np) used.push_back(p);
+        if (used.empty()) { ++fail; continue; }
+        // 逐特征平均 + 偏差统计
+        st.features.assign(np, cv::Point2f(0.f, 0.f));
+        for (const auto& p : used)
+            for (size_t k = 0; k < np; ++k)
+                st.features[k] += p[k];
+        for (auto& q : st.features) q *= 1.0f / (float)used.size();
+        double maxDev = 0;
+        for (const auto& p : used)
+            for (size_t k = 0; k < np; ++k)
+                maxDev = std::max(maxDev, (double)cv::norm(p[k] - st.features[k]));
+        st.framesUsed = (int)used.size();
+        st.frameDevPx = maxDev;
+        st.detectOk = true;
+        ++ok;
+        if (used.size() > 1) { ++nMulti; sumDev += maxDev; }
     }
     reload();
-    QMessageBox::information(this, tr("检测完成"), tr("成功 %1, 失败 %2").arg(ok).arg(fail));
+    QString msg = tr("成功 %1, 失败 %2").arg(ok).arg(fail);
+    if (nMulti > 0)
+        msg += tr("\n多帧平均: %1 个站位, 平均帧间最大偏差 %2 px（噪声约降为 1/√N）")
+                   .arg(nMulti).arg(sumDev / nMulti, 0, 'f', 3);
+    QMessageBox::information(this, tr("检测完成"), msg);
 }
 
 QImage DataPage::cvToQImage(const cv::Mat& mat) const
