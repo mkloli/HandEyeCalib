@@ -10,6 +10,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QMessageBox>
+#include <QHeaderView>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <filesystem>
@@ -38,22 +39,34 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     m_hint = new QLabel;
     m_hint->setWordWrap(true);
     leftL->addWidget(m_hint);
+    left->setMinimumWidth(300);
 
-    // 中: 预览
+    // 中: 预览(容器+边框, 防止 QLabel 空时不可见)
+    auto* previewBox = new QWidget;
+    previewBox->setObjectName("previewBox");
+    auto* pvLay = new QVBoxLayout(previewBox);
+    pvLay->setContentsMargins(1, 1, 1, 1);
     m_preview = new QLabel;
-    m_preview->setMinimumSize(480, 360);
+    m_preview->setMinimumSize(420, 320);
     m_preview->setAlignment(Qt::AlignCenter);
     m_preview->setObjectName("preview");
+    m_preview->setMinimumSize(420, 320);
+    m_preview->setText(tr("导入图片后此处显示检测预览"));
+    pvLay->addWidget(m_preview);
+    previewBox->setMinimumWidth(440);
 
     // 右: 位姿表(原值+换算双显示)
     m_poseTable = new QTableWidget(0, 8);
     const QStringList headers = { tr("站"), tr("x"), tr("y"), tr("z"), tr("qw"), tr("qx"), tr("qy"), tr("qz") };
     m_poseTable->setHorizontalHeaderLabels(headers);
-    m_poseTable->setColumnWidth(0, 40);
+    m_poseTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_poseTable->horizontalHeader()->setStretchLastSection(true);
+    m_poseTable->setMinimumWidth(320);
+    m_poseTable->verticalHeader()->setVisible(false);
 
-    root->addWidget(left, 2);
-    root->addWidget(m_preview, 3);
-    root->addWidget(m_poseTable, 3);
+    root->addWidget(left, 0);
+    root->addWidget(previewBox, 1);
+    root->addWidget(m_poseTable, 0);
 
     connect(btnImg, &QPushButton::clicked, this, &DataPage::importImages);
     connect(btnPose, &QPushButton::clicked, this, &DataPage::importPoses);

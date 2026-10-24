@@ -24,6 +24,9 @@ QToolButton:checked { background-color: #333333; color: #FFFFFF; border-color: #
 
 QLabel { background-color: transparent; }
 
+#previewBox { background-color: #FFFFFF; border: 1px solid #C9C9C9; border-radius: 3px; }
+#preview { background-color: #FFFFFF; color: #999999; }
+
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background-color: #FFFFFF; border: 1px solid #C9C9C9; border-radius: 3px; padding: 3px 6px; selection-background-color: #1976D2; }
 QLineEdit:focus, QComboBox:focus { border-color: #1976D2; }
 

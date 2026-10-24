@@ -13,13 +13,26 @@ struct Intrinsics {
 };
 
 // 多视角标定; 返回每图重投影误差, rms 存入 intr
+// circleBoard=true 时做圆点板偏心透视校正迭代(circleRadius: 米)
 std::vector<double> calibrateIntrinsics(const std::vector<std::vector<cv::Point2f>>& imagePoints,
                                         const std::vector<std::vector<cv::Point3f>>& objectPoints,
-                                        const cv::Size& imageSize, Intrinsics& intr);
+                                        const cv::Size& imageSize, Intrinsics& intr,
+                                        bool circleBoard = false, double circleRadius = 0.0);
 
 // PnP 求板位姿 cam->board (平移单位同 objectPoints)
 bool solveBoardPose(const std::vector<cv::Point2f>& imgPts, const std::vector<cv::Point3f>& objPts,
                     const Intrinsics& intr, cv::Matx44d& T_cb);
+
+// 圆点板偏心透视校正: 透视下投影椭圆质心 != 圆心投影.
+// 用位姿初值 T_cb 投影每个圆(边界采样)取椭圆质心, 修正量 = 圆心投影 - 椭圆质心,
+// 修正观测点后重解位姿, 迭代至修正量收敛. corrected 供重投影误差计算使用.
+bool correctCircleEccentricity(const std::vector<cv::Point2f>& obsCentroids,
+                               const std::vector<cv::Point3f>& circleCenters,
+                               double circleRadius,          // 米
+                               const Intrinsics& intr,
+                               cv::Matx44d& T_cb,            // in: 初值, out: 校正后位姿
+                               std::vector<cv::Point2f>& corrected,
+                               int maxIter = 5);
 
 // 重投影误差
 double reprojectionError(const std::vector<cv::Point2f>& imgPts, const std::vector<cv::Point3f>& objPts,

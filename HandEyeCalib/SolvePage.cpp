@@ -96,17 +96,32 @@ void SolvePage::solve()
                     QMessageBox::warning(this, tr("内参缺失"), tr("2D 模式需要先有内参(≥5 个有效站位自动标定)"));
                     return;
                 }
-                auto per = hc::calibrateIntrinsics(ips, ops, img.size(), m_proj.intr);
+                auto per = hc::calibrateIntrinsics(ips, ops, img.size(), m_proj.intr,
+                                                   m_proj.cfg.board.type == hc::BoardType::Circles,
+                                                   m_proj.cfg.board.circleDiameter * 0.001);
                 double mean = 0; for (double e : per) mean += e;
                 m_health->setText(tr("内参已自动标定, rms=%1px").arg(mean / per.size(), 0, 'f', 3));
             }
-            if (!hc::solveBoardPose(s.features, hc::boardObjectPoints(m_proj.cfg.board, 0.001), m_proj.intr, T)) {
-                QMessageBox::warning(this, tr("失败"), tr("站位 %1 PnP 失败").arg((int)i + 1));
-                return;
+            const auto objPts = hc::boardObjectPoints(m_proj.cfg.board, 0.001);
+            if (m_proj.cfg.board.type == hc::BoardType::Circles) {
+                // 圆点板: 偏心透视校正迭代后取位姿
+                std::vector<cv::Point2f> corrected;
+                if (!hc::correctCircleEccentricity(s.features, objPts,
+                                                   m_proj.cfg.board.circleDiameter * 0.001,
+                                                   m_proj.intr, T, corrected)) {
+                    QMessageBox::warning(this, tr("失败"), tr("站位 %1 偏心校正失败").arg((int)i + 1));
+                    return;
+                }
+                const_cast<Station&>(s).reprojErr = hc::reprojectionError(
+                    corrected, objPts, m_proj.intr, T);
+            } else {
+                if (!hc::solveBoardPose(s.features, objPts, m_proj.intr, T)) {
+                    QMessageBox::warning(this, tr("失败"), tr("站位 %1 PnP 失败").arg((int)i + 1));
+                    return;
+                }
+                const_cast<Station&>(s).reprojErr = hc::reprojectionError(
+                    s.features, objPts, m_proj.intr, T);
             }
-            const_cast<Station&>(s).T_cb = T;
-            const_cast<Station&>(s).reprojErr = hc::reprojectionError(
-                s.features, hc::boardObjectPoints(m_proj.cfg.board, 0.001), m_proj.intr, T);
         } else {
             if (!sampler.valid() && !sampler.load(s.cloudPath.toStdString(), 0, 0)) {
                 QMessageBox::warning(this, tr("失败"), tr("站位 %1 点云加载失败").arg((int)i + 1));
