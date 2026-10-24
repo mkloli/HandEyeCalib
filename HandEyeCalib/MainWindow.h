@@ -24,6 +24,7 @@ private slots:
     void nextStep();
     void prevStep();
     void toggleTheme(bool dark);
+    void showAbout();
     void newProject();
     void openProject();
     void saveProject();

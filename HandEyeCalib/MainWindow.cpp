@@ -122,6 +122,8 @@ void MainWindow::buildUi()
     tb->addAction(tr("新建工程"), this, &MainWindow::newProject);
     tb->addAction(tr("打开工程"), this, &MainWindow::openProject);
     tb->addAction(tr("保存工程"), this, &MainWindow::saveProject);
+    tb->addSeparator();
+    tb->addAction(tr("关于"), this, &MainWindow::showAbout);
 
     // 状态栏常显: 标定模式 + 单位, 防混淆
     m_statusInfo = new QLabel(tr("模式: 未设置   单位: mm / deg"));
@@ -206,4 +208,25 @@ void MainWindow::prevStep() { gotoStep(m_pages->currentIndex() - 1); }
 void MainWindow::toggleTheme(bool dark)
 {
     ThemeManager::instance().setTheme(dark ? ThemeManager::Dark : ThemeManager::Light);
+}
+
+void MainWindow::showAbout()
+{
+    QMessageBox about(this);
+    about.setWindowTitle(tr("关于 HandEyeCalib"));
+    about.setIcon(QMessageBox::Information);
+    about.setTextFormat(Qt::RichText);
+    about.setText(
+        "<h3 style='margin:2px 0 6px 0;'>HandEyeCalib 高精度机器人手眼标定软件</h3>"
+        "<p style='color:#666;margin:2px 0;'>版本 1.0</p>"
+        "<hr>"
+        "<p><b>开发人：李明凯</b></p>"
+        "<p>本软件及其全部源代码、算法实现与文档的知识产权归开发人李明凯所有。</p>"
+        "<p style='color:#666;'>未经开发人书面许可，任何单位或个人不得对本软件进行复制、传播、"
+        "反向工程、反编译或用于商业用途。</p>"
+        "<hr>"
+        "<p style='color:#666;font-size:small;'>功能：眼在手上/手外标定 · 棋盘格/圆点板 · 2D/3D 双路径 · "
+        "Tsai/Park/Horaud 三解 · LM 平差与粗差剔除</p>");
+    about.setStandardButtons(QMessageBox::Ok);
+    about.exec();
 }
