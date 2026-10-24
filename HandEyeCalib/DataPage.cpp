@@ -15,12 +15,142 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QMap>
+#include <QPainter>
+#include <QWheelEvent>
+#include <QMouseEvent>
+#include <QStyleOption>
 #include <algorithm>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <filesystem>
 
 namespace fs = std::filesystem;
+
+// 图像预览控件: 滚轮以光标为锚点缩放 / 左键拖拽平移 / 双击复位自适应
+// (放在本文件内, 避免为一个控件改 vcxproj; 无 Q_OBJECT, 不需要 moc)
+class ImageView : public QWidget
+{
+public:
+    explicit ImageView(QWidget* parent = nullptr) : QWidget(parent)
+    {
+        setObjectName("preview");
+        setMinimumSize(420, 320);
+        setCursor(Qt::OpenHandCursor);
+        setToolTip(tr("滚轮缩放 / 左键拖拽平移 / 双击复位"));
+    }
+
+    void setImage(const QImage& img)
+    {
+        m_img = img;
+        fitToWindow();
+    }
+
+    void setPlaceholder(const QString& text)
+    {
+        m_img = QImage();
+        m_text = text;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        QStyleOption opt;
+        opt.initFrom(this);
+        style()->drawPrimitive(QStyle::PE_Widget, &opt, &p, this); // 跟随主题背景
+        if (m_img.isNull()) {
+            p.setPen(QColor(0x88, 0x88, 0x88));
+            p.drawText(rect(), Qt::AlignCenter, m_text);
+            return;
+        }
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.translate(m_off);
+        p.scale(m_scale, m_scale);
+        p.drawImage(QPointF(0, 0), m_img);
+        // 右上角缩放倍率
+        p.setPen(QColor(0x88, 0x88, 0x88));
+        p.drawText(rect().adjusted(4, 2, -6, -4), Qt::AlignRight | Qt::AlignTop,
+                   QString("x%1").arg(m_scale, 0, 'f', 2));
+    }
+
+    void resizeEvent(QResizeEvent* e) override
+    {
+        QWidget::resizeEvent(e);
+        if (m_fitMode) fitToWindow();
+    }
+
+    void wheelEvent(QWheelEvent* e) override
+    {
+        if (m_img.isNull()) return;
+        const double old = m_scale;
+        double ns = old * (e->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15);
+        ns = qBound(m_minScale, ns, 60.0);
+        if (qFuzzyCompare(ns, old)) { e->accept(); return; }
+        const QPointF anchor = e->position();
+        const QPointF imgPt = (anchor - m_off) / old; // 光标下的图像点
+        m_off = anchor - imgPt * ns;                  // 缩放后该点仍在光标下
+        m_scale = ns;
+        m_fitMode = false;
+        update();
+        e->accept();
+    }
+
+    void mousePressEvent(QMouseEvent* e) override
+    {
+        if (m_img.isNull()) return;
+        m_dragging = true;
+        m_lastPos = e->pos();
+        setCursor(Qt::ClosedHandCursor);
+        e->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent* e) override
+    {
+        if (!m_dragging) return;
+        m_off += e->pos() - m_lastPos;
+        m_lastPos = e->pos();
+        m_fitMode = false;
+        update();
+        e->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* e) override
+    {
+        m_dragging = false;
+        setCursor(Qt::OpenHandCursor);
+        e->accept();
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* e) override
+    {
+        fitToWindow();
+        e->accept();
+    }
+
+private:
+    void fitToWindow()
+    {
+        if (m_img.isNull()) { update(); return; }
+        const double sw = width() / (double)m_img.width();
+        const double sh = height() / (double)m_img.height();
+        m_scale = qMin(sw, sh) * 0.98;
+        m_minScale = m_scale;
+        m_off = QPointF((width() - m_img.width() * m_scale) * 0.5,
+                        (height() - m_img.height() * m_scale) * 0.5);
+        m_fitMode = true;
+        update();
+    }
+
+    QImage m_img;
+    QString m_text;
+    double m_scale = 1.0;
+    double m_minScale = 0.05;
+    QPointF m_off;
+    bool m_fitMode = true;
+    bool m_dragging = false;
+    QPoint m_lastPos;
+};
 
 DataPage::DataPage(CalibProject& proj, QWidget* parent)
     : QWidget(parent), m_proj(proj)
@@ -50,17 +180,13 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     leftL->addWidget(m_hint);
     left->setMinimumWidth(300);
 
-    // 中: 预览(容器+边框, 防止 QLabel 空时不可见)
+    // 中: 预览(可缩放平移)
     auto* previewBox = new QWidget;
     previewBox->setObjectName("previewBox");
     auto* pvLay = new QVBoxLayout(previewBox);
     pvLay->setContentsMargins(1, 1, 1, 1);
-    m_preview = new QLabel;
-    m_preview->setMinimumSize(420, 320);
-    m_preview->setAlignment(Qt::AlignCenter);
-    m_preview->setObjectName("preview");
-    m_preview->setMinimumSize(420, 320);
-    m_preview->setText(tr("导入图片后此处显示检测预览"));
+    m_preview = new ImageView;
+    m_preview->setPlaceholder(tr("导入图片后此处显示检测预览"));
     pvLay->addWidget(m_preview);
     previewBox->setMinimumWidth(440);
 
@@ -106,7 +232,8 @@ void DataPage::reload()
         for (int c = 0; c < 7; ++c)
             m_poseTable->setItem(r, c + 1, new QTableWidgetItem(QString::number(vals[c], 'f', 4)));
     }
-    m_hint->setText(tr("建议 ≥10 站, 旋转覆盖 ≥30°; 当前 %1 站").arg((int)m_proj.stations.size()));
+    m_hint->setText(tr("建议 ≥10 站, 旋转覆盖 ≥30°; 当前 %1 站\n预览: 滚轮缩放 / 左键拖拽平移 / 双击复位")
+                      .arg((int)m_proj.stations.size()));
 }
 
 // 多帧分组键: 去掉扩展名与 _f<N>/_frame<N> 后缀 (大小写不限)
@@ -266,12 +393,12 @@ void DataPage::currentStationChanged(int row)
     if (row < 0 || row >= (int)m_proj.stations.size()) return;
     const auto& st = m_proj.stations[row];
     if (st.imagePath.isEmpty()) {
-        m_preview->setText(st.cloudPath.isEmpty() ? tr("无图像") : tr("点云: ") + st.cloudPath);
+        m_preview->setPlaceholder(st.cloudPath.isEmpty() ? tr("无图像")
+                                                         : tr("点云: ") + st.cloudPath);
         return;
     }
     cv::Mat img = cv::imread(st.imagePath.toStdString());
-    if (img.empty()) { m_preview->setText(tr("无法读取图像")); return; }
+    if (img.empty()) { m_preview->setPlaceholder(tr("无法读取图像")); return; }
     hc::drawBoard(img, st.features, st.detectOk);
-    QImage q = cvToQImage(img);
-    m_preview->setPixmap(QPixmap::fromImage(q).scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    m_preview->setImage(cvToQImage(img));
 }

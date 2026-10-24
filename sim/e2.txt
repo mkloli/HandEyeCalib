@@ -1,3 +1,0 @@
-BA: entry, N=15
-BA: before pnp loop, dist total=5
-BA: pnp st 0

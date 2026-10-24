@@ -65,6 +65,7 @@ moc/rcc 由 vcxproj 内自定义构建步骤驱动（Qt bin 路径写在工程�
   - **同站多帧（可选）**：勾选「同站多帧」后按文件名分组导入，`S01_f1.png` / `S01_f2.png` 视为同一站位（支持后缀 `_f1`/`_frame1`，大小写不限），检测时逐特征取均值。站位列表会显示 `[5帧 ±0.08px]`
 - 「导入位姿CSV」：每行一个位姿（空格或逗号分隔，`#` 注释行），与站位列表**按顺序**配对；数量不匹配会询问
 - 「全部检测」：逐张检测标定板特征，左侧列表标 [检测OK]/[失败]，点站位在中间预览区看绿色特征叠加；多帧时报告帧间最大偏差
+- **预览区支持缩放平移**：滚轮以光标为锚点缩放（1.15×/格）、左键拖拽平移、双击复位自适应，右上角显示当前倍率；便于核对圆心/角点与板面的贴合情况
 - 右侧位姿表显示每站的 xyz + 四元数换算值（核对机器人位姿方向是否正确）
 
 **站位要求**：≥10 站（最少 3），站位间旋转覆盖 ≥30°，倾斜角度建议覆盖 ±45°；机器人每次移动后必须「拍摄 + 记录位姿」成对出现。
@@ -262,35 +263,26 @@ RGB 图像 (W×H)                    organized 点云 (W×H, 每像素一个 XYZ
 算法层改动必须过回归，避免"GUI 与仿真参数分叉"这类问题再次发生：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File sim\run_regression.ps1                      # 全量
+powershell -ExecutionPolicy Bypass -File sim\run_regression.ps1                      # 全量(约 2 分钟)
 powershell -ExecutionPolicy Bypass -File sim\run_regression.ps1 -Only sim_idxmap     # 单个/多个
 ```
 
-脚本用 VS2022 的 cl 现场编译 `sim\*.cpp`（+ 算法层源码，链接 opencv_world344）并逐个运行，任一用例非 0 退出即整体失败。
-
-| 用例 | 覆盖点 |
-|---|---|
-| `sim_ecc_gui` | 圆点板偏心校正：走 `circleRadiusMeters` 统一入口，断言正确半径优于不校正、且优于"直径当半径"旧错法 |
-| `sim_idxmap` | 站位索引映射：一站检测失败 + 一站粗差，断言剔除结果能还原到正确的原始站位，残差表的增量对映射正确 |
-| `sim_3dpath` | 3D 路径：刚体精化从扰动初值收敛、umeyama 初值方向、每站独立点云加载 |
-| `sim_ecc` | 偏心校正（既有） |
-| `sim_allpairs` | 全连接 vs 链式增量对精度（既有） |
-| `sim_reject` | 粗差识别与重解（既有） |
-| `sim_multiframe` | 同站多帧平均收益（既有） |
-| `sim_noise` | 噪声下精度（既有） |
-| `sim_lockrot` | 4 轴 SCARA 锁定旋转平面标定（既有） |
+脚本用 VS2022 的 cl 现场编译：算法层源码先编成静态库，各用例再链接它（核心库只编一次），
+逐个运行，任一用例非 0 退出即整体失败。用例清单与说明见 `sim/README.md`（14 个用例，
+覆盖圆点板半径、站位索引映射、3D 路径、全连接/链式对比、粗差剔除、多帧收益、SCARA 锁定旋转、
+位姿格式往返、联合 BA 等）。
 
 ## 目录结构
 
 ```
 HandEyeCalib/
 ├─ core/            算法层(无Qt): PoseConvert/BoardDetector/IntrinsicsSolver/
-│                   HandEyeSolvers/HandEyeRefiner/CloudSampler/PoseLoader
+│                   HandEyeSolvers/HandEyeRefiner/CloudSampler/PoseLoader/JointBA
 ├─ io/              ProjectIO(工程JSON/HTML/CSV)
 ├─ ui               MainWindow/ConfigPage/DataPage/SolvePage/RefinePage/ReportPage/ThemeManager
 ├─ themes/          light.qss / dark.qss
 └─ resources.qrc
-sim/                算法仿真验证程序(独立编译, 不入库)
+sim/                算法回归用例(sim/regression/*.cpp + run_regression.ps1, 详见 sim/README.md)
 ```
 
 ## 已知限制

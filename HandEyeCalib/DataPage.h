@@ -8,6 +8,7 @@ class QLabel;
 class QPushButton;
 class QTableWidget;
 class QCheckBox;
+class ImageView;
 struct CalibProject;
 
 // 第3步: 数据采集/导入 —— 左站位列表 + 右检测预览 + 位姿表
@@ -30,7 +31,7 @@ private:
 
     CalibProject& m_proj;
     QListWidget* m_list = nullptr;
-    QLabel* m_preview = nullptr;
+    ImageView* m_preview = nullptr;   // 可缩放平移的图像预览
     QPushButton* m_detectBtn = nullptr;
     QCheckBox* m_multiFrameChk = nullptr;
     QTableWidget* m_poseTable = nullptr;
