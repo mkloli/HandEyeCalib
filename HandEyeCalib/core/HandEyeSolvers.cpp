@@ -352,6 +352,46 @@ FixedRotationResult solveTranslationWithFixedRotation(const HandEyeInput& in, bo
     return res;
 }
 
+AlignmentCheckResult checkPoseAlignment(const HandEyeInput& in, bool eyeInHand, bool allPairs)
+{
+    // 对 delta=-2..+2: 把机器人位姿整体平移 delta 站(target2cam[i] 配
+    // gripper2base[i+delta], 重叠部分成对), 闭式解后取全体对平移残差 rms。
+    // 正确配对下残差应显著最小; 若 |delta|>=1 更小, 判定位姿错位。
+    AlignmentCheckResult out;
+    const int N = (int)in.gripper2base.size();
+    if (N < 5 || (int)in.target2cam.size() != N) {
+        out.rmsByDelta.assign(5, -1.0);
+        return out; // 站位太少, 错位自检不可靠, 不判
+    }
+    out.rmsByDelta.resize(5, -1.0);
+    double best = 1e18;
+    int bestD = 0;
+    for (int d = -2; d <= 2; ++d) {
+        const int n = N - std::abs(d);
+        if (n < 3) continue;
+        HandEyeInput shifted;
+        for (int i = 0; i < n; ++i) {
+            const int gi = std::min(std::max(i + d, 0), N - 1); // 位姿整体挪 d 站
+            shifted.gripper2base.push_back(in.gripper2base[gi]);
+            shifted.target2cam.push_back(in.target2cam[i]);
+        }
+        const auto rep = solveHandEye(shifted, eyeInHand, allPairs);
+        if (!rep.ok) continue;
+        out.rmsByDelta[d + 2] = rep.rmsTransMm;
+        // 平移残差与站位间距强相关, 不同 delta 的可用站位集不同,
+        // 直接比 rms 会偏向小集合; 只在"显著更优"时才认(见 suspicious 的 2 倍门槛)
+        if (rep.rmsTransMm < best) {
+            best = rep.rmsTransMm;
+            bestD = d;
+        }
+    }
+    out.bestDelta = bestD;
+    out.bestRms = best;
+    out.baseRms = out.rmsByDelta[2];
+    out.ok = out.baseRms >= 0;
+    return out;
+}
+
 ObservabilityResult checkObservability(const HandEyeInput& in){
     ObservabilityResult obs;
     if (in.gripper2base.size() < 3) { obs.advice = "站位不足"; return obs; }

@@ -16,6 +16,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QStringList>
 #include <opencv2/imgcodecs.hpp>
 #include <filesystem>
 
@@ -185,6 +186,33 @@ void SolvePage::solve()
         obsText += tr("\n⚠ 旋转轴退化: 该构型下手眼旋转不可观, 建议在第2步勾选「锁定相机安装旋转, 只解平移」(4 轴 SCARA 等)");
     }
     m_obs->setText(obsText);
+
+    // 2.5 位姿-图像错位自检(现场最常见人为错误; 错位时静默出错不报错)
+    const auto align = checkPoseAlignment(in, m_proj.cfg.mode == CalibMode::EyeInHand,
+                                          m_proj.cfg.useAllPairs);
+    if (align.suspicious()) {
+        QStringList rmsTxt;
+        for (int d = -2; d <= 2; ++d) {
+            const double v = align.rmsByDelta[d + 2];
+            rmsTxt << tr("错位%1: %2mm").arg(d > 0 ? "+" : "").arg(d)
+                      .arg(v < 0 ? tr("不可行") : QString::number(v, 'f', 2));
+        }
+        const auto btn = QMessageBox::question(this, tr("⚠ 疑似位姿-图像错位"),
+            tr("检测到机器人位姿与站位疑似整体错开 %1 站:\n"
+               "按当前配对平移残差 rms = %2mm, 整体%3 %4 站后 = %5mm。\n\n"
+               "%6\n\n"
+               "请回第3步检查「每站拍摄+记录位姿」是否成对出现(是否少拍/多拍/顺序颠倒)。\n"
+               "是: 仍按当前配对继续求解; 否: 停止, 回数据页修正。")
+                .arg(align.bestDelta)
+                .arg(align.baseRms, 0, 'f', 2)
+                .arg(align.bestDelta > 0 ? tr("前移") : tr("后移"))
+                .arg(std::abs(align.bestDelta))
+                .arg(align.bestRms, 0, 'f', 2)
+                .arg(rmsTxt.join("  |  ")),
+            QMessageBox::Yes | QMessageBox::No);
+        if (btn != QMessageBox::Yes)
+            return;
+    }
 
     // 3. 求解
     const bool eyeInHand = (m_proj.cfg.mode == CalibMode::EyeInHand);

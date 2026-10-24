@@ -3,6 +3,7 @@
 // 输入单位: m (内部 OpenCV 一致)
 #include <opencv2/core.hpp>
 #include <Eigen/Dense>
+#include <algorithm>
 #include <vector>
 
 enum class HandEyeMethod { Tsai, Park, Horaud };
@@ -52,8 +53,24 @@ struct FixedRotationResult {
     std::vector<Eigen::Vector3d> unobservableDirs; // 不可观方向(基坐标系, 已归一化)
 };
 FixedRotationResult solveTranslationWithFixedRotation(const HandEyeInput& in, bool eyeInHand,
-                                                      const cv::Matx33d& Rfixed, bool allPairs = true,
-                                                      const Eigen::Vector3d& priorT = Eigen::Vector3d::Zero());
+                                                       const cv::Matx33d& Rfixed, bool allPairs = true,
+                                                       const Eigen::Vector3d& priorT = Eigen::Vector3d::Zero());
+
+// 位姿-图像错位自检: 现场最常见的人为错误是位姿与站位整体错开 1~2 站
+// (少拍/多拍一张), 后果是静默出错(不报错、残差普遍偏大、结果整体偏移)。
+// 原理: 错位数据对任何 X 都无法同时满足全部运动约束 → 把位姿整体平移
+// delta 站再重解, 若某个 delta 的残差 rms 显著更低, 即可判定错位方向。
+// suspicious(): bestDelta != 0 且 baseRms > 2*bestRms 时应向用户告警。
+struct AlignmentCheckResult {
+    bool ok = false;
+    int bestDelta = 0;               // 残差最低的整体偏移(-2..+2; 正=位姿需整体前移)
+    double baseRms = 0;              // delta=0 的平移残差 rms (mm)
+    double bestRms = 0;              // 最佳 delta 的平移残差 rms (mm)
+    std::vector<double> rmsByDelta;  // delta=-2..+2 依次对应的 rms (mm), 不可行为 -1
+    bool suspicious() const
+    { return ok && bestDelta != 0 && baseRms > 2.0 * std::max(bestRms, 1e-9); }
+};
+AlignmentCheckResult checkPoseAlignment(const HandEyeInput& in, bool eyeInHand, bool allPairs = true);
 
 // 可观测性: 旋转轴分布 (奇异值条件数), 返回 false 表示病态
 struct ObservabilityResult {

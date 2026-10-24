@@ -41,4 +41,12 @@ OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::M
                              double threshRotDeg = 0.0, double threshTransMm = 0.0,
                              bool allPairs = true);
 
+// 锁定旋转模式(4轴 SCARA 等)的粗差剔除: 旋转固定为 Rfixed, 只在平移残差上
+// 按站位聚合判定(该模式旋转残差恒为 0, 无判别力)。final 内 rmsTransMm 为
+// 可观测子空间残差; outlierIdx/finalSrcIdx 语义同 rejectOutliers。
+OutlierResult rejectOutliersFixedRotation(const HandEyeInput& in, bool eyeInHand,
+                                          const cv::Matx33d& Rfixed,
+                                          const Eigen::Vector3d& priorT,
+                                          double threshTransMm = 0.0, bool allPairs = true);
+
 } // namespace hc

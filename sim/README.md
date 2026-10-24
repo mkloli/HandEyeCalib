@@ -34,6 +34,7 @@ powershell -ExecutionPolicy Bypass -File sim\run_regression.ps1 -Only sim_idxmap
 
 | 用例 | 验证内容 |
 |---|---|
+| `sim_h1h2` | 锁定旋转模式的粗差剔除（`rejectOutliersFixedRotation`：精确命中坏站、final 旋转不偏离 Rfixed）+ 位姿-图像错位自检（`checkPoseAlignment`：正确配对不误报、错位 +1 站检出且方向正确） |
 | `sim_ecc_gui` | 圆点板偏心校正走 `circleRadiusMeters()` 统一入口；断言正确半径优于不校正、且优于"直径当半径"旧错法 |
 | `sim_idxmap` | 站位索引映射：一站检测失败 + 一站粗差，断言剔除结果还原到正确原始站位、残差表增量对映射正确 |
 | `sim_3dpath` | 3D 路径：刚体精化从扰动初值收敛、`umeyama` 初值方向、每站独立点云加载 |
@@ -51,3 +52,11 @@ powershell -ExecutionPolicy Bypass -File sim\run_regression.ps1 -Only sim_idxmap
 
 新增用例时请遵循：`main` 返回 0 表示通过、非 0 表示失败（脚本据此汇总），
 并在上面这张表里补一行。
+
+## 已知设计取舍
+
+- **错位自检的判定门槛**：`suspicious() = bestDelta≠0 且 baseRms > 2×bestRms`。
+  错位数据下所有偏移的残差都可能很大（如错位 +1 时 best 仍可能上百 mm），自检只负责
+  指出"相对更优的偏移方向"，弹窗里同时展示全部 5 个偏移的 rms 供人工判断。
+- **锁定旋转模式的粗差剔除**只看平移残差（旋转残差恒为 0，无判别力）；
+  `final` 报告不做全 6DOF 精化。

@@ -1,9 +1,11 @@
+#define _USE_MATH_DEFINES
 #include "RefinePage.h"
 #include "ProjectData.h"
 #include "core/HandEyeRefiner.h"
 #include "core/JointBA.h"
 #include "core/BoardDetector.h"
 #include "core/PoseConvert.h"
+#include <cmath>
 #include <QPushButton>
 #include <QLabel>
 #include <QTableWidget>
@@ -89,6 +91,12 @@ void RefinePage::jointRefine()
         QMessageBox::information(this, tr("提示"), tr("3D 结构光路径无内参环节, 联合 BA 收益小, 不建议使用"));
         return;
     }
+    if (m_proj.cfg.lockRotation) {
+        QMessageBox::warning(this, tr("不适用"),
+            tr("联合 BA 是全 6 自由度优化, 少轴/平面标定(锁定旋转)下不可观分量会被优化成垃圾值。\n"
+               "请使用上方的「平差与粗差剔除」(已适配锁定旋转模式)。"));
+        return;
+    }
     // 收集数据
     std::vector<cv::Matx44d> g2b;
     std::vector<std::vector<cv::Point2f>> imgPts;
@@ -152,12 +160,30 @@ void RefinePage::refine()
         return;
     }
     const bool eyeInHand = (m_proj.cfg.mode == CalibMode::EyeInHand);
-    const auto rej = hc::rejectOutliers(in, eyeInHand, toC(m_proj.handEye), 0.0, 0.0, m_proj.cfg.useAllPairs);
+
+    // 锁定旋转模式(4轴 SCARA 等): 不能走全 6DOF 平差, 否则不可观分量被
+    // 优化器拉成垃圾值并覆盖第4步的好结果 -- 只做平移残差的站位级粗差剔除
+    hc::OutlierResult rej;
+    if (m_proj.cfg.lockRotation) {
+        cv::Matx33d Rf;
+        const Eigen::Matrix3d Rm = hc::rpyToRotation(m_proj.cfg.mountRpyDeg[0] * M_PI / 180,
+                                                     m_proj.cfg.mountRpyDeg[1] * M_PI / 180,
+                                                     m_proj.cfg.mountRpyDeg[2] * M_PI / 180,
+                                                     hc::EulerOrder::XYZ, hc::AxisFrame::Extrinsic);
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) Rf(r, c) = Rm(r, c);
+        const Eigen::Vector3d priorT(m_proj.cfg.mountPriorTMm[0] * 0.001,
+                                     m_proj.cfg.mountPriorTMm[1] * 0.001,
+                                     m_proj.cfg.mountPriorTMm[2] * 0.001);
+        rej = hc::rejectOutliersFixedRotation(in, eyeInHand, Rf, priorT, 0.0, m_proj.cfg.useAllPairs);
+    } else {
+        rej = hc::rejectOutliers(in, eyeInHand, toC(m_proj.handEye), 0.0, 0.0, m_proj.cfg.useAllPairs);
+    }
     if (!rej.final.ok && !rej.outlierIdx.empty()) {
         QMessageBox::warning(this, tr("平差失败"), tr("剔除后站位不足, 结果不可信"));
         return;
     }
-    const auto& rep = rej.final.ok ? rej.final : hc::RefineReport();
+    const auto& rep = rej.final;
     m_proj.handEye = toE(rep.T);
     m_proj.refined = true;
     // 把被剔除的站位从工程数据中真正移除(下次平差/求解不再使用), 保留原始数据的做法是重开工程
@@ -178,7 +204,8 @@ void RefinePage::refine()
                            .arg((int)rej.outlierIdx.size())
                            .arg(rep.rmsRotDeg, 0, 'f', 4)
                            .arg(rep.rmsTransMm, 0, 'f', 3)
-                           .arg(rep.nIter));
+                           .arg(rep.nIter)
+                           + (m_proj.cfg.lockRotation ? tr(" | 锁定旋转模式(平移残差)") : QString()));
     const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
     Eigen::Matrix4d T = m_proj.handEye;
     for (int r = 0; r < 3; ++r) T(r, 3) *= k;

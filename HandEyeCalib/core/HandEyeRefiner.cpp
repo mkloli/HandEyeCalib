@@ -352,4 +352,108 @@ OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::M
     return out;
 }
 
+// 锁定旋转模式的粗差剔除: 每轮从当前子集重解 solveTranslationWithFixedRotation,
+// 按站位聚合"该站参与所有对"的平移残差中位数判定(旋转固定, 无旋转残差可用)。
+// 每对平移残差 = AX=XB 平移方程 (Ra-I)t = Rx*tb - ta 的范数; 少轴场合 (Ra-I)
+// 秩亏, 沿旋转轴分量对任何 t 都无法压低, 但所有站同病, 不影响按站位比较的相对大小。
+OutlierResult rejectOutliersFixedRotation(const HandEyeInput& in, bool eyeInHand,
+                                          const cv::Matx33d& Rfixed,
+                                          const Eigen::Vector3d& priorT,
+                                          double threshTransMm, bool allPairs)
+{
+    OutlierResult out;
+    HandEyeInput in2 = in;
+    std::vector<int> map2orig;
+    for (size_t i = 0; i < in.gripper2base.size(); ++i) map2orig.push_back((int)i);
+
+    Eigen::Matrix3d Rx;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) Rx(r, c) = Rfixed(r, c);
+
+    for (int round = 0; round < 8; ++round) {
+        const int ns = (int)in2.gripper2base.size();
+        // 当前解
+        const auto sol = solveTranslationWithFixedRotation(in2, eyeInHand, Rfixed, allPairs, priorT);
+        if (!sol.ok) break;
+        Eigen::Vector3d t(0, 0, 0);
+        for (int r = 0; r < 3; ++r) t(r) = sol.T(r, 3);
+        // 机器人位姿(眼在手外取逆)
+        std::vector<Eigen::Matrix4d> G(ns);
+        for (int i = 0; i < ns; ++i) {
+            G[i] = toE(in2.gripper2base[i]);
+            if (!eyeInHand) G[i] = G[i].inverse().eval();
+        }
+        // 运动对 + 每对平移残差
+        std::vector<std::pair<int, int>> pr;
+        if (allPairs) {
+            for (int i = 0; i < ns; ++i)
+                for (int j = i + 1; j < ns; ++j) pr.emplace_back(i, j);
+        } else {
+            for (int i = 0; i + 1 < ns; ++i) pr.emplace_back(i, i + 1);
+        }
+        std::vector<std::vector<double>> trOf(ns);
+        std::vector<double> allRes;
+        for (const auto& pq : pr) {
+            const Eigen::Matrix4d A = G[pq.first].inverse() * G[pq.second];
+            const Eigen::Matrix4d B = toE(in2.target2cam[pq.first]) * toE(in2.target2cam[pq.second]).inverse();
+            const Eigen::Matrix3d Ra = A.topLeftCorner<3, 3>();
+            const Eigen::Vector3d res = (Ra - Eigen::Matrix3d::Identity()) * t
+                                        - Rx * B.block<3, 1>(0, 3) + A.block<3, 1>(0, 3);
+            const double e = res.norm() * 1000.0;
+            trOf[pq.first].push_back(e);
+            trOf[pq.second].push_back(e);
+            allRes.push_back(e);
+        }
+        double tt2 = threshTransMm;
+        if (tt2 <= 0) {
+            std::vector<double> s = allRes;
+            std::sort(s.begin(), s.end());
+            tt2 = std::max(0.2, s[s.size() / 2] * 4);
+        }
+        auto medOf = [](std::vector<double> v) {
+            if (v.empty()) return 0.0;
+            std::sort(v.begin(), v.end());
+            return v[v.size() / 2];
+        };
+        std::vector<bool> drop(ns, false);
+        bool any = false;
+        for (int s = 0; s < ns; ++s)
+            if (medOf(trOf[s]) > tt2) { drop[s] = true; any = true; }
+        if (!any) break;
+        HandEyeInput in3;
+        std::vector<int> map3;
+        for (int i = 0; i < ns; ++i)
+            if (!drop[i]) {
+                in3.gripper2base.push_back(in2.gripper2base[i]);
+                in3.target2cam.push_back(in2.target2cam[i]);
+                map3.push_back(map2orig[i]);
+            }
+        if (in3.gripper2base.size() < 3) break;
+        in2 = in3;
+        map2orig = map3;
+    }
+
+    std::vector<bool> kept(in.gripper2base.size(), false);
+    for (int v : map2orig) kept[v] = true;
+    for (size_t i = 0; i < in.gripper2base.size(); ++i)
+        if (kept[i]) out.keepIdx.push_back((int)i);
+        else out.outlierIdx.push_back((int)i);
+
+    // final 报告: 旋转=Rfixed、平移为干净子集的重解(不 refineHandEye --
+    // 那是全 6DOF 的优化器, 对不可观构型会把旋转/平移拉向垃圾值, 见 H1)
+    const HandEyeInput& inF = in2.gripper2base.size() >= 3 ? in2 : in;
+    const auto solF = solveTranslationWithFixedRotation(inF, eyeInHand, Rfixed, allPairs, priorT);
+    out.final.ok = solF.ok;
+    out.final.error = solF.error;
+    out.final.T = solF.T;
+    out.final.rmsTransMm = solF.rmsTransMm;
+    if (in2.gripper2base.size() >= 3) {
+        out.finalSrcIdx = map2orig;
+    } else {
+        out.finalSrcIdx.resize(in.gripper2base.size());
+        std::iota(out.finalSrcIdx.begin(), out.finalSrcIdx.end(), 0);
+    }
+    return out;
+}
+
 } // namespace hc
