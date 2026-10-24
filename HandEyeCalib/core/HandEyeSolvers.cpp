@@ -4,6 +4,7 @@
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 
@@ -171,7 +172,7 @@ Eigen::Matrix4d solveHoraud(const std::vector<Eigen::Matrix4d>& A, const std::ve
 
 } // namespace
 
-HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand)
+HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand, bool allPairs)
 {
     HandEyeReport rep;
     if (in.gripper2base.size() != in.target2cam.size() || in.gripper2base.size() < 3) {
@@ -183,13 +184,26 @@ HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand)
     for (const auto& g : in.gripper2base)
         g2b.push_back(eyeInHand ? g : g.inv());
 
-    const auto Acv = increments(g2b);
-    // B_i = C_{i-1} * C_i^-1
-    std::vector<cv::Matx44d> Bcv;
-    for (size_t i = 1; i < in.target2cam.size(); ++i)
-        Bcv.push_back(in.target2cam[i - 1] * in.target2cam[i].inv());
+    // 构造运动约束对: A_i = G_i^-1 * G_j, B_i = C_i * C_j^-1  (AX=XB)
+    // allPairs: 全部 i<j 组合(N(N-1)/2 对), 信息利用更充分, 条件数更好
+    // 否则仅相邻 N-1 对
+    std::vector<int> pi, pj;
+    const int N = (int)g2b.size();
+    if (allPairs) {
+        for (int i = 0; i < N; ++i)
+            for (int j = i + 1; j < N; ++j) { pi.push_back(i); pj.push_back(j); }
+    } else {
+        for (int i = 0; i + 1 < N; ++i) { pi.push_back(i); pj.push_back(i + 1); }
+    }
     std::vector<Eigen::Matrix4d> A, B;
-    for (size_t i = 0; i < Acv.size(); ++i) { A.push_back(toEigen(Acv[i])); B.push_back(toEigen(Bcv[i])); }
+    A.reserve(pi.size());
+    B.reserve(pj.size());
+    for (size_t k = 0; k < pi.size(); ++k) {
+        const cv::Matx44d Ai = g2b[pi[k]].inv() * g2b[pj[k]];
+        const cv::Matx44d Bi = in.target2cam[pi[k]] * in.target2cam[pj[k]].inv();
+        A.push_back(toEigen(Ai));
+        B.push_back(toEigen(Bi));
+    }
 
     const Eigen::Matrix4d xTsai = solveTsai(A, B);
     const Eigen::Matrix4d xPark = solvePark(A, B);
@@ -233,6 +247,8 @@ HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand)
         const double rt = d.block<3, 1>(0, 3).norm();
         rep.pairRotDeg.push_back(rr);
         rep.pairTransMm.push_back(rt * 1000.0);
+        rep.pairI.push_back(pi[i]);
+        rep.pairJ.push_back(pj[i]);
         sr += rr * rr; st += rt * rt;
     }
     rep.rmsRotDeg = std::sqrt(sr / A.size());
@@ -241,8 +257,85 @@ HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand)
     return rep;
 }
 
-ObservabilityResult checkObservability(const HandEyeInput& in)
+FixedRotationResult solveTranslationWithFixedRotation(const HandEyeInput& in, bool eyeInHand,
+                                                      const cv::Matx33d& Rfixed, bool allPairs,
+                                                      const Eigen::Vector3d& priorT)
 {
+    FixedRotationResult res;
+    const int N = (int)in.gripper2base.size();
+    if (N < 3 || (int)in.target2cam.size() != N) {
+        res.error = "站位不足";
+        return res;
+    }
+    // 机器人位姿(眼在手外取逆)
+    std::vector<Eigen::Matrix4d> G(N);
+    for (int i = 0; i < N; ++i) {
+        G[i] = toEigen(in.gripper2base[i]);
+        if (!eyeInHand) G[i] = G[i].inverse().eval();
+    }
+    // 运动对
+    std::vector<std::pair<int, int>> pr;
+    if (allPairs) {
+        for (int i = 0; i < N; ++i)
+            for (int j = i + 1; j < N; ++j) pr.emplace_back(i, j);
+    } else {
+        for (int i = 0; i + 1 < N; ++i) pr.emplace_back(i, i + 1);
+    }
+    Eigen::Matrix3d Rx;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) Rx(r, c) = Rfixed(r, c);
+    // (Ra - I) t = Rx·tb - ta；Ra 为绕单一轴旋转时 (Ra-I) 秩亏，不可观方向的平移分量必须由先验给定
+    Eigen::MatrixXd M((Eigen::Index)pr.size() * 3, 3);
+    Eigen::VectorXd b((Eigen::Index)pr.size() * 3);
+    for (size_t k = 0; k < pr.size(); ++k) {
+        const Eigen::Matrix4d A = G[pr[k].first].inverse() * G[pr[k].second];
+        const Eigen::Matrix4d B = toEigen(in.target2cam[pr[k].first]) * toEigen(in.target2cam[pr[k].second]).inverse();
+        const Eigen::Matrix3d Ra = A.topLeftCorner<3, 3>();
+        M.middleRows<3>((Eigen::Index)k * 3) = Ra - Eigen::Matrix3d::Identity();
+        b.segment<3>((Eigen::Index)k * 3) = Rx * B.block<3, 1>(0, 3) - A.block<3, 1>(0, 3);
+    }
+    // 秩亏/病态检测 + 只在可观测子空间求解; 不可观方向取先验 priorT 的投影(默认 0)
+    Eigen::JacobiSVD<Eigen::MatrixXd> svd(M, Eigen::ComputeThinU | Eigen::ComputeFullV);
+    const auto sv = svd.singularValues();
+    // 相对阈值 1%: 纯 Rz 运动时 z 方向虽因噪声产生微小奇异值, 但信息量差 4 个数量级, 实测不可用
+    const double tol = std::max(1e-9, sv.maxCoeff() * 1e-2);
+    Eigen::Vector3d t = priorT;
+    std::vector<Eigen::Vector3d> unobservable;
+    for (int k = 0; k < 3 && k < (int)sv.size(); ++k) {
+        const Eigen::Vector3d vk = svd.matrixV().col(k);
+        if (sv(k) > tol) {
+            // 可观测方向: LSQ 解, 再用先验值替换该方向上的分量
+            const double tObs = svd.matrixU().col(k).dot(b) / sv(k);
+            t += vk * (tObs - vk.dot(priorT));
+        } else {
+            unobservable.push_back(vk); // 不可观方向: 保留 priorT 在该方向的投影
+        }
+    }
+    if (t.hasNaN()) {
+        res.error = "平移解退化(站位旋转不足)";
+        return res;
+    }
+    res.T = cv::Matx44d::eye();
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) res.T(r, c) = Rfixed(r, c);
+        res.T(r, 3) = t(r);
+    }
+    // 只在可观测子空间统计残差
+    double sres = 0;
+    for (int k = 0; k < 3 && k < (int)sv.size(); ++k)
+        if (sv(k) > tol) {
+            const double rk = svd.matrixU().col(k).dot(b) - sv(k) * (svd.matrixV().col(k).dot(t));
+            sres += rk * rk;
+        }
+    res.rmsTransMm = std::sqrt(sres / std::max(1.0, (double)pr.size())) * 1000.0;
+    res.nPairs = (int)pr.size();
+    res.rank = (int)((sv.array() > tol).count());
+    res.unobservableDirs = unobservable;
+    res.ok = true;
+    return res;
+}
+
+ObservabilityResult checkObservability(const HandEyeInput& in){
     ObservabilityResult obs;
     if (in.gripper2base.size() < 3) { obs.advice = "站位不足"; return obs; }
     Eigen::MatrixXd axes((Eigen::Index)in.gripper2base.size() - 1, 3);

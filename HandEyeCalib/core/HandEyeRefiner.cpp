@@ -39,19 +39,30 @@ double cauchyWeight(double r2, double c)
 
 struct Increments {
     std::vector<Eigen::Matrix4d> A, B;
+    std::vector<int> pi, pj;   // 每对对应的站位索引
 };
 
-Increments buildIncrements(const HandEyeInput& in, bool eyeInHand)
+// allPairs=true: 全部 i<j 组合 N(N-1)/2 对; false: 相邻 N-1 对
+Increments buildIncrements(const HandEyeInput& in, bool eyeInHand, bool allPairs)
 {
     Increments out;
-    for (size_t i = 1; i < in.gripper2base.size(); ++i) {
-        Eigen::Matrix4d Gprev = toE(in.gripper2base[i - 1]);
-        Eigen::Matrix4d G = toE(in.gripper2base[i]);
-        if (!eyeInHand) { Gprev = Gprev.inverse(); G = G.inverse(); }
-        Eigen::Matrix4d Cprev = toE(in.target2cam[i - 1]);
-        Eigen::Matrix4d C = toE(in.target2cam[i]);
-        out.A.push_back(Gprev.inverse() * G);
-        out.B.push_back(Cprev * C.inverse());
+    std::vector<Eigen::Matrix4d> G(in.gripper2base.size());
+    for (size_t i = 0; i < G.size(); ++i) {
+        G[i] = toE(in.gripper2base[i]);
+        if (!eyeInHand) G[i] = G[i].inverse().eval();
+    }
+    const int N = (int)G.size();
+    if (allPairs) {
+        for (int i = 0; i < N; ++i)
+            for (int j = i + 1; j < N; ++j) { out.pi.push_back(i); out.pj.push_back(j); }
+    } else {
+        for (int i = 0; i + 1 < N; ++i) { out.pi.push_back(i); out.pj.push_back(i + 1); }
+    }
+    for (size_t k = 0; k < out.pi.size(); ++k) {
+        const Eigen::Matrix4d Ci = toE(in.target2cam[out.pi[k]]);
+        const Eigen::Matrix4d Cj = toE(in.target2cam[out.pj[k]]);
+        out.A.push_back(G[out.pi[k]].inverse() * G[out.pj[k]]);
+        out.B.push_back(Ci * Cj.inverse());
     }
     return out;
 }
@@ -89,14 +100,14 @@ auto makeResidual = [](const std::vector<Eigen::Matrix4d>& A,
 } // namespace
 
 RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X0,
-                           double cauchyParam)
+                           double cauchyParam, bool allPairs)
 {
     RefineReport rep;
     if (in.gripper2base.size() < 3 || in.gripper2base.size() != in.target2cam.size()) {
         rep.error = "站位不足";
         return rep;
     }
-    const auto inc = buildIncrements(in, eyeInHand);
+    const auto inc = buildIncrements(in, eyeInHand, allPairs);
     const int n = (int)inc.A.size();
     std::vector<int> active(n);
     std::iota(active.begin(), active.end(), 0);
@@ -215,6 +226,8 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
     rep.transMm.resize(n);
     rep.weight.resize(n);
     rep.outlier.assign(n, false);
+    rep.pairI = inc.pi;
+    rep.pairJ = inc.pj;
     double sr = 0, st = 0;
     int nValid = 0;
     for (int i = 0; i < n; ++i) {
@@ -256,58 +269,63 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
 }
 
 OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X0,
-                             double threshRotDeg, double threshTransMm)
+                             double threshRotDeg, double threshTransMm, bool allPairs)
 {
     OutlierResult out;
-    // 第一轮: 全体平差(仅用于识别粗差; 自动核尺度)
-    RefineReport rep = refineHandEye(in, eyeInHand, X0, 0.0);
-    const int n = (int)rep.rotDeg.size();
-    // 阈值: 自动 = 中位数*4 (保底 0.05deg/0.2mm)
-    double thR = threshRotDeg, thT = threshTransMm;
-    if (thR <= 0 || thT <= 0) {
-        std::vector<double> rotS = rep.rotDeg, trS = rep.transMm;
-        std::sort(rotS.begin(), rotS.end());
-        std::sort(trS.begin(), trS.end());
-        if (thR <= 0) thR = std::max(0.05, rotS[n / 2] * 4);
-        if (thT <= 0) thT = std::max(0.2, trS[n / 2] * 4);
-    }
-    // 构建剔除后的输入: 粗差对 -> 标记两端站位; 迭代剔除直到无新粗差
+    // 迭代剔除: 每轮从当前子集的闭式解重跑, 按"站位"聚合残差判定(一个坏站会污染 N-1 对)
     HandEyeInput in2 = in;
     std::vector<int> map2orig;
     for (size_t i = 0; i < in.gripper2base.size(); ++i) map2orig.push_back((int)i);
-    for (int round = 0; round < 5; ++round) {
-        const auto closedIter = solveHandEye(in2, eyeInHand);
+    for (int round = 0; round < 8; ++round) {
+        const auto closedIter = solveHandEye(in2, eyeInHand, allPairs);
         const cv::Matx44d Xstart = closedIter.ok ? closedIter.T : X0;
-        RefineReport rp = refineHandEye(in2, eyeInHand, Xstart, 0.0);
-        const int m = (int)rp.rotDeg.size();
+        RefineReport rp = refineHandEye(in2, eyeInHand, Xstart, 0.0, allPairs);
+        if (!rp.ok) break;
+        const int np = (int)rp.rotDeg.size();
+        // 阈值: 自动 = 中位数*4 (保底 0.05deg/0.2mm)
         double tr2 = threshRotDeg, tt2 = threshTransMm;
         if (tr2 <= 0 || tt2 <= 0) {
             std::vector<double> rotS = rp.rotDeg, trS = rp.transMm;
             std::sort(rotS.begin(), rotS.end());
             std::sort(trS.begin(), trS.end());
-            if (tr2 <= 0) tr2 = std::max(0.05, rotS[m / 2] * 4);
-            if (tt2 <= 0) tt2 = std::max(0.2, trS[m / 2] * 4);
+            if (tr2 <= 0) tr2 = std::max(0.05, rotS[np / 2] * 4);
+            if (tt2 <= 0) tt2 = std::max(0.2, trS[np / 2] * 4);
         }
-        std::vector<bool> drop(in2.gripper2base.size(), false);
+        // 按站位聚合: 该站参与所有对的残差取中位数(坏站的所有对都会偏大)
+        const int ns = (int)in2.gripper2base.size();
+        std::vector<std::vector<double>> rotOf(ns), trOf(ns);
+        for (int k = 0; k < np; ++k) {
+            rotOf[rp.pairI[k]].push_back(rp.rotDeg[k]);
+            trOf[rp.pairI[k]].push_back(rp.transMm[k]);
+            rotOf[rp.pairJ[k]].push_back(rp.rotDeg[k]);
+            trOf[rp.pairJ[k]].push_back(rp.transMm[k]);
+        }
+        auto medOf = [](std::vector<double> v) {
+            if (v.empty()) return 0.0;
+            std::sort(v.begin(), v.end());
+            return v[v.size() / 2];
+        };
+        std::vector<bool> drop(ns, false);
         bool any = false;
-        for (int i = 0; i < m; ++i) {
-            if (rp.rotDeg[i] > tr2 || rp.transMm[i] > tt2) {
-                drop[i] = true;
-                drop[i + 1] = true;
+        for (int s = 0; s < ns; ++s) {
+            const double rs = medOf(rotOf[s]);
+            const double ts = medOf(trOf[s]);
+            if (rs > tr2 || ts > tt2) {
+                drop[s] = true;
                 any = true;
             }
         }
         if (!any) break;
         HandEyeInput in3;
         std::vector<int> map3;
-        for (size_t i = 0; i < in2.gripper2base.size(); ++i) {
+        for (int i = 0; i < ns; ++i) {
             if (!drop[i]) {
                 in3.gripper2base.push_back(in2.gripper2base[i]);
                 in3.target2cam.push_back(in2.target2cam[i]);
-                map3.push_back(map2orig[(int)i]);
+                map3.push_back(map2orig[i]);
             }
         }
-        if (in3.gripper2base.size() < 3) break;
+        if (in3.gripper2base.size() < 3) break; // 剔除后不足, 保留上一轮
         in2 = in3;
         map2orig = map3;
     }
@@ -317,15 +335,16 @@ OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::M
     for (size_t i = 0; i < in.gripper2base.size(); ++i)
         if (kept[i]) out.keepIdx.push_back((int)i);
         else out.outlierIdx.push_back((int)i);
-    // 第二轮: 干净子集闭式解重跑 + 平差(初值不受粗差污染)
+    // 干净子集闭式解重跑 + 平差(初值不受粗差污染)
     if (in2.gripper2base.size() >= 3) {
-        const auto closed2 = solveHandEye(in2, eyeInHand);
+        const auto closed2 = solveHandEye(in2, eyeInHand, allPairs);
         if (closed2.ok)
-            out.final = refineHandEye(in2, eyeInHand, closed2.T, 0.0);
+            out.final = refineHandEye(in2, eyeInHand, closed2.T, 0.0, allPairs);
         else
-            out.final = refineHandEye(in2, eyeInHand, rep.T, 0.0);
-    } else
-        out.final = rep; // 剔除后站位不足, 保留第一轮
+            out.final = refineHandEye(in2, eyeInHand, X0, 0.0, allPairs);
+    } else {
+        out.final = refineHandEye(in, eyeInHand, X0, 0.0, allPairs); // 剔除后站位不足, 保留全体结果
+    }
     return out;
 }
 

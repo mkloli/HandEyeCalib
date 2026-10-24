@@ -148,7 +148,7 @@ void RefinePage::refine()
         return;
     }
     const bool eyeInHand = (m_proj.cfg.mode == CalibMode::EyeInHand);
-    const auto rej = hc::rejectOutliers(in, eyeInHand, toC(m_proj.handEye), 0.0, 0.0);
+    const auto rej = hc::rejectOutliers(in, eyeInHand, toC(m_proj.handEye), 0.0, 0.0, m_proj.cfg.useAllPairs);
     if (!rej.final.ok && !rej.outlierIdx.empty()) {
         QMessageBox::warning(this, tr("平差失败"), tr("剔除后站位不足, 结果不可信"));
         return;

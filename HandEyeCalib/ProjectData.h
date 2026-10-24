@@ -17,6 +17,11 @@ struct AppConfig {
     hc::PoseFormat poseFmt;
     bool lengthUnitMm = true;   // 显示单位
     std::vector<bool> activeAxes = { true, true, true, true, true, true }; // 3-6轴有效轴
+    // 少轴/平面标定(4轴 SCARA 等旋转轴单一的机械臂): 锁定相机安装旋转, 只解平移
+    bool lockRotation = false;
+    double mountRpyDeg[3] = { 0.0, 0.0, 0.0 };   // 相机相对法兰安装旋转 RPY(deg, XYZ 静轴)
+    double mountPriorTMm[3] = { 0.0, 0.0, 0.0 }; // 不可观平移分量先验(mm, 如安装高度)
+    bool useAllPairs = true;   // 全连接增量对(精度更高)
 };
 
 struct Station {

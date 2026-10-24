@@ -31,5 +31,9 @@ private:
     QComboBox* m_rpyOrder = nullptr;
     QComboBox* m_axisFrame = nullptr;
     QComboBox* m_unit = nullptr;
+    QCheckBox* m_allPairsChk = nullptr;
+    QCheckBox* m_lockRotChk = nullptr;
+    QDoubleSpinBox* m_mountRpy[3] = { nullptr, nullptr, nullptr };
+    QDoubleSpinBox* m_mountPrior[3] = { nullptr, nullptr, nullptr };
     std::vector<QCheckBox*> m_axes;
 };

@@ -1,9 +1,11 @@
+#define _USE_MATH_DEFINES
 #include "SolvePage.h"
 #include "ProjectData.h"
 #include "core/HandEyeSolvers.h"
 #include "core/IntrinsicsSolver.h"
 #include "core/CloudSampler.h"
 #include "core/PoseConvert.h"
+#include <cmath>
 #include <QLabel>
 #include <QPushButton>
 #include <QPlainTextEdit>
@@ -158,12 +160,54 @@ void SolvePage::solve()
 
     // 2. 可观测性
     const auto obs = checkObservability(in);
-    m_obs->setText(tr("可观测性: 覆盖 %1°, 条件数 %2 — %3")
-                       .arg(obs.rotCoverageDeg, 0, 'f', 1).arg(obs.cond, 0, 'f', 1)
-                       .arg(QString::fromStdString(obs.advice)));
+    QString obsText = tr("可观测性: 覆盖 %1°, 条件数 %2 — %3")
+                          .arg(obs.rotCoverageDeg, 0, 'f', 1).arg(obs.cond, 0, 'f', 1)
+                          .arg(QString::fromStdString(obs.advice));
+    if (!obs.ok && !m_proj.cfg.lockRotation) {
+        obsText += tr("\n⚠ 旋转轴退化: 该构型下手眼旋转不可观, 建议在第2步勾选「锁定相机安装旋转, 只解平移」(4 轴 SCARA 等)");
+    }
+    m_obs->setText(obsText);
 
     // 3. 求解
-    const auto rep = solveHandEye(in, m_proj.cfg.mode == CalibMode::EyeInHand);
+    const bool eyeInHand = (m_proj.cfg.mode == CalibMode::EyeInHand);
+    if (m_proj.cfg.lockRotation) {
+        // 少轴/平面模式: 锁定安装旋转, 只解平移(不可观分量取先验)
+        cv::Matx33d Rf;
+        const Eigen::Matrix3d Rm = hc::rpyToRotation(m_proj.cfg.mountRpyDeg[0] * M_PI / 180,
+                                                    m_proj.cfg.mountRpyDeg[1] * M_PI / 180,
+                                                    m_proj.cfg.mountRpyDeg[2] * M_PI / 180,
+                                                    hc::EulerOrder::XYZ, hc::AxisFrame::Extrinsic);
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) Rf(r, c) = Rm(r, c);
+        const Eigen::Vector3d priorT(m_proj.cfg.mountPriorTMm[0] * 0.001,
+                                     m_proj.cfg.mountPriorTMm[1] * 0.001,
+                                     m_proj.cfg.mountPriorTMm[2] * 0.001);
+        const auto fr = solveTranslationWithFixedRotation(in, eyeInHand, Rf, m_proj.cfg.useAllPairs, priorT);
+        if (!fr.ok) {
+            QMessageBox::warning(this, tr("求解失败"), QString::fromStdString(fr.error));
+            return;
+        }
+        Eigen::Matrix4d T;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) T(r, c) = fr.T(r, c);
+        m_proj.handEye = T;
+        m_proj.solved = true;
+        QString extra;
+        if (fr.rank < 3) {
+            extra = tr(" | 平移方程秩 %1/3: 沿旋转轴的平移分量不可观, 已取先验值").arg(fr.rank);
+            for (const auto& u : fr.unobservableDirs)
+                extra += tr(" [方向 (%1,%2,%3)]").arg(u[0], 0, 'f', 2).arg(u[1], 0, 'f', 2).arg(u[2], 0, 'f', 2);
+        }
+        m_health->setText(tr("锁定旋转模式: 平移残差 rms %1mm (%2 对运动约束)%3")
+                              .arg(fr.rmsTransMm, 0, 'f', 3).arg(fr.nPairs).arg(extra));
+        const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
+        Eigen::Matrix4d Td = m_proj.handEye;
+        for (int r = 0; r < 3; ++r) Td(r, 3) *= k;
+        m_matrix->setPlainText(QString::fromStdString(hc::matrixToString(Td, 6)));
+        m_resTable->setRowCount(0);
+        return;
+    }
+    const auto rep = solveHandEye(in, eyeInHand, m_proj.cfg.useAllPairs);
     if (!rep.ok) {
         QMessageBox::warning(this, tr("求解失败"), QString::fromStdString(rep.error));
         return;

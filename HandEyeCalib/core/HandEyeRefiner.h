@@ -14,24 +14,27 @@ struct RefineReport {
     std::vector<double> rotDeg;    // 每对旋转残差
     std::vector<double> transMm;   // 每对平移残差
     std::vector<double> weight;    // 鲁棒核后权重(剔除标记: <0.5)
-    std::vector<bool> outlier;     // 粗差判定
+    std::vector<bool> outlier;     // 粗差判定(按对)
+    std::vector<int> pairI, pairJ; // 该对的两个站位索引
     int nOutliers = 0;
     int nIter = 0;
 };
 
 // 联合平差: 输入与 solveHandEye 相同, 初值 X0(闭式解)
 // cauchyParam: Cauchy 核尺度(平移 mm), 0=自动(取残差中位数*2.5)
+// allPairs: true=全部 N(N-1)/2 对运动约束(默认, 精度更高)
 RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X0,
-                           double cauchyParam = 0.0);
+                           double cauchyParam = 0.0, bool allPairs = true);
 
-// 粗差剔除 + 重解: 返回剔除后的站位索引(原始输入顺序), 以及重平差结果
-// threshRotDeg/threshTransMm: 单对残差阈值, <=0 时用中位数*3 (MAD 风格自动)
+// 粗差剔除 + 重解: 按站位聚合(一个坏站会污染多对), 迭代剔除
+// threshRotDeg/threshTransMm: 单站残差阈值(该站参与所有对的中位数), <=0 时自动
 struct OutlierResult {
-    std::vector<int> keepIdx;   // 保留的增量对索引(0-based, 对应原相邻对)
-    std::vector<int> outlierIdx;
+    std::vector<int> keepIdx;   // 保留的站位索引(原始输入顺序)
+    std::vector<int> outlierIdx;// 剔除的站位索引
     RefineReport final;
 };
 OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X0,
-                             double threshRotDeg = 0.0, double threshTransMm = 0.0);
+                             double threshRotDeg = 0.0, double threshTransMm = 0.0,
+                             bool allPairs = true);
 
 } // namespace hc

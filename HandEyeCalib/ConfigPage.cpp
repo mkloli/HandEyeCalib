@@ -59,6 +59,49 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     }
     fRobot->addRow(tr("有效轴:"), axesW);
 
+    // --- 少轴/平面标定 ---
+    auto* gPlanar = new QGroupBox(tr("少轴 / 平面标定 (4 轴 SCARA 等)"));
+    auto* fPlanar = new QFormLayout(gPlanar);
+    m_lockRotChk = new QCheckBox(tr("锁定相机安装旋转, 只解平移"));
+    m_lockRotChk->setToolTip(tr("机械臂旋转轴单一(如 4 轴只有 Rz)时手眼旋转不可观，全 6 自由度求解会给出无意义结果。\n"
+                                "勾选后按下面填写的安装旋转固定, 只解平移(沿旋转轴的分量仍不可观, 用先验值)。"));
+    fPlanar->addRow(m_lockRotChk);
+    auto* rpyW = new QWidget;
+    auto* rpyL = new QHBoxLayout(rpyW);
+    rpyL->setContentsMargins(0, 0, 0, 0);
+    for (int i = 0; i < 3; ++i) {
+        m_mountRpy[i] = new QDoubleSpinBox;
+        m_mountRpy[i]->setRange(-180, 180);
+        m_mountRpy[i]->setDecimals(3);
+        m_mountRpy[i]->setSuffix("°");
+        rpyL->addWidget(m_mountRpy[i]);
+    }
+    fPlanar->addRow(tr("安装旋转 RPY (deg):"), rpyW);
+    auto* priorW = new QWidget;
+    auto* priorL = new QHBoxLayout(priorW);
+    priorL->setContentsMargins(0, 0, 0, 0);
+    for (int i = 0; i < 3; ++i) {
+        m_mountPrior[i] = new QDoubleSpinBox;
+        m_mountPrior[i]->setRange(-5000, 5000);
+        m_mountPrior[i]->setDecimals(3);
+        m_mountPrior[i]->setSuffix(" mm");
+        priorL->addWidget(m_mountPrior[i]);
+    }
+    fPlanar->addRow(tr("不可观平移先验:"), priorW);
+    auto* planHint = new QLabel(tr("提示: 4 轴 SCARA 绕 Z 旋转时, 相机相对法兰的高度(Z)不可观, 需按机械设计填入先验; 平面内 XY 可解。"));
+    planHint->setWordWrap(true);
+    fPlanar->addRow(planHint);
+    connect(m_lockRotChk, &QCheckBox::toggled, this, [this](bool on) {
+        for (int i = 0; i < 3; ++i) {
+            m_mountRpy[i]->setEnabled(on);
+            m_mountPrior[i]->setEnabled(on);
+        }
+    });
+    for (int i = 0; i < 3; ++i) {
+        m_mountRpy[i]->setEnabled(false);
+        m_mountPrior[i]->setEnabled(false);
+    }
+
     // --- 位姿格式 ---
     auto* gPose = new QGroupBox(tr("机器人位姿格式"));
     auto* fPose = new QFormLayout(gPose);
@@ -83,10 +126,15 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     fPose->addRow(tr("RPY 旋转序:"), m_rpyOrder);
     fPose->addRow(tr("轴约定:"), m_axisFrame);
     fPose->addRow(tr("长度单位:"), m_unit);
+    m_allPairsChk = new QCheckBox(tr("全连接增量对 (推荐, 精度更高)"));
+    m_allPairsChk->setChecked(true);
+    m_allPairsChk->setToolTip(tr("用全部站位组合 N(N-1)/2 对运动约束(默认), 相比仅用相邻对精度提升 15~20%%"));
+    fPose->addRow(m_allPairsChk);
 
     root->addWidget(gMode);
     root->addWidget(gBoard);
     root->addWidget(gRobot);
+    root->addWidget(gPlanar);
     root->addWidget(gPose);
     root->addStretch();
 }
@@ -114,4 +162,10 @@ void ConfigPage::saveToProject()
     c.poseFmt.order = (hc::EulerOrder)m_rpyOrder->currentIndex();
     c.poseFmt.frame = (hc::AxisFrame)m_axisFrame->currentIndex();
     c.lengthUnitMm = (m_unit->currentIndex() == 0);
+    c.lockRotation = m_lockRotChk->isChecked();
+    for (int i = 0; i < 3; ++i) {
+        c.mountRpyDeg[i] = m_mountRpy[i]->value();
+        c.mountPriorTMm[i] = m_mountPrior[i]->value();
+    }
+    c.useAllPairs = m_allPairsChk ? m_allPairsChk->isChecked() : true;
 }

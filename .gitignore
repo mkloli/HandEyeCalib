@@ -34,3 +34,5 @@ sim/*.obj
 *.exe
 *.pdb
 *.obj
+*.ilk
+*.exe
