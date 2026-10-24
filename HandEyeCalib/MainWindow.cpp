@@ -112,6 +112,8 @@ void MainWindow::buildUi()
     m_themeBtn->setText(tr("切换主题"));
     m_themeBtn->setCheckable(true);
     m_themeBtn->setToolTip(tr("黑白双主题即时切换"));
+    // 启动已恢复的主题同步到按钮勾选态, 否则首次点击会因"主题未变"而无效果
+    m_themeBtn->setChecked(ThemeManager::instance().current() == ThemeManager::Dark);
     connect(m_themeBtn, &QToolButton::toggled, this, &MainWindow::toggleTheme);
     auto* tb = addToolBar(tr("主工具栏"));
     tb->setMovable(false);

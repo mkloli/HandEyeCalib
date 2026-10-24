@@ -12,8 +12,11 @@ ThemeManager& ThemeManager::instance()
 
 void ThemeManager::setTheme(Theme t)
 {
-    if (t == m_theme)
+    if (t == m_theme) {
+        // 主题未变也发一次通知, 保证按钮状态与主题不同步时可被外部纠正
+        emit themeChanged(t);
         return;
+    }
     m_theme = t;
     const QString qss = (t == Dark) ? ":/themes/dark.qss" : ":/themes/light.qss";
     QFile f(qss);
