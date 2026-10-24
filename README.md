@@ -86,3 +86,8 @@ sim/                算法仿真验证程序(独立编译, 不入库)
 - 圆点板 2D 路径的偏心误差未做透视校正（3D 路径无此问题）
 - 相机实时采集未接（ICamera 接口预留），当前全离线导入
 - 拒绝阈值自动模式对密集相邻粗差（≥3 连续坏站）可能漏检
+
+## Git ˵��
+- Զ��: github.com/mkloli/HandEyeCalib (private)
+- ���������� github.com ���ߴ��� http://127.0.0.1:8888 (api.github.com ��ֱ��); git push �� CONNECT aborted, �� API ͨ���ϴ�
+
