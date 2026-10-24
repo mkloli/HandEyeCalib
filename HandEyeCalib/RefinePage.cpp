@@ -10,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <vector>
 
 static Eigen::Matrix4d toE(const cv::Matx44d& m)
 {
@@ -84,6 +85,15 @@ void RefinePage::refine()
     const auto& rep = rej.final.ok ? rej.final : hc::RefineReport();
     m_proj.handEye = toE(rep.T);
     m_proj.refined = true;
+    // 把被剔除的站位从工程数据中真正移除(下次平差/求解不再使用), 保留原始数据的做法是重开工程
+    if (!rej.outlierIdx.empty()) {
+        std::vector<bool> drop(m_proj.stations.size(), false);
+        for (int v : rej.outlierIdx) drop[v] = true;
+        std::vector<Station> kept;
+        for (size_t i = 0; i < m_proj.stations.size(); ++i)
+            if (!drop[i]) kept.push_back(m_proj.stations[i]);
+        m_proj.stations = std::move(kept);
+    }
 
     m_summary->setText(tr("平差完成: 剔除 %1 个粗差站位, 残差 rms = 旋转 %2° / 平移 %3mm (迭代 %4 次)")
                            .arg((int)rej.outlierIdx.size())

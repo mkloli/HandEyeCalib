@@ -91,7 +91,12 @@ void SolvePage::solve()
                     ips.push_back(q.features);
                     ops.push_back(hc::boardObjectPoints(m_proj.cfg.board, 0.001));
                 }
-                cv::Mat img = cv::imread(m_proj.stations[0].imagePath.toStdString());
+                cv::Mat img;
+                for (const auto& q : m_proj.stations) {
+                    if (q.imagePath.isEmpty()) continue;
+                    img = cv::imread(q.imagePath.toStdString());
+                    if (!img.empty()) break;
+                }
                 if (img.empty() || ips.size() < 5) {
                     QMessageBox::warning(this, tr("内参缺失"), tr("2D 模式需要先有内参(≥5 个有效站位自动标定)"));
                     return;
@@ -122,6 +127,7 @@ void SolvePage::solve()
                 const_cast<Station&>(s).reprojErr = hc::reprojectionError(
                     s.features, objPts, m_proj.intr, T);
             }
+            const_cast<Station&>(s).T_cb = T;
         } else {
             if (!sampler.valid() && !sampler.load(s.cloudPath.toStdString(), 0, 0)) {
                 QMessageBox::warning(this, tr("失败"), tr("站位 %1 点云加载失败").arg((int)i + 1));

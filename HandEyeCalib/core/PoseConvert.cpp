@@ -19,20 +19,18 @@ Eigen::Matrix3d rpyToRotation(double a, double b, double c, EulerOrder order, Ax
     }
     // 动轴(intrinsic)与静轴(extrinsic)互为倒序, Extrinsic XYZ == Intrinsic ZYX 顺序交换
     if (frame == AxisFrame::Intrinsic)
-        R = R.transpose();
+        R = R.transpose().eval();
     return R;
 }
 
 Eigen::Vector3d rotationToRpy(const Eigen::Matrix3d& R, EulerOrder order, AxisFrame frame)
 {
     if (frame == AxisFrame::Intrinsic)
-        return rotationToRpy(R.transpose(), order, AxisFrame::Extrinsic);
-    // Extrinsic: R = R_last * R_mid * R_first, 用逆序解
-    const auto Rz = [](double t) { Eigen::Matrix3d m; m << cos(t),-sin(t),0, sin(t),cos(t),0, 0,0,1; return m; };
-    (void)Rz;
+        return rotationToRpy(Eigen::Matrix3d(R.transpose()), order, AxisFrame::Extrinsic);
     Eigen::Vector3d r(0, 0, 0);
     if (order == EulerOrder::XYZ) {
-        // R = Rz(c)*Ry(b)*Rx(a)
+        // R = Rz(c)*Ry(b)*Rx(a): 直接元素
+        // R = | cb*ca,  -sb*sa*ca + cb*sa... 用标准公式:
         const double sb = -R(2, 0);
         if (fabs(fabs(sb) - 1.0) < 1e-9) { // 万向锁
             r(0) = atan2(-R(1, 2), R(1, 1)); r(1) = asin(sb); r(2) = 0;
@@ -42,20 +40,25 @@ Eigen::Vector3d rotationToRpy(const Eigen::Matrix3d& R, EulerOrder order, AxisFr
             r(2) = atan2(R(1, 0), R(0, 0));
         }
     } else if (order == EulerOrder::ZYX) {
-        // R = Rx(c)*R(b)*Rz(a)
-        const double sb = -R(0, 2);
+        // rpyToRotation ZYX 分支: R = Rx(c)*Ry(b)*Rz(a)
+        // b = asin(R(0,2)), a = atan2(-R(0,1), R(0,0)), c = atan2(-R(1,2), R(2,2))
+        const double sb = R(0, 2);
         if (fabs(fabs(sb) - 1.0) < 1e-9) {
-            r(0) = atan2(R(1, 0), R(1, 1)); r(1) = asin(sb); r(2) = 0;
+            r(0) = atan2(-R(1, 0), R(1, 1)); r(1) = asin(sb); r(2) = 0;
         } else {
-            r(0) = atan2(R(1, 2), R(2, 2));
+            r(0) = atan2(-R(0, 1), R(0, 0));
             r(1) = asin(sb);
-            r(2) = atan2(R(0, 1), R(0, 0));
+            r(2) = atan2(-R(1, 2), R(2, 2));
         }
     } else { // ZXZ: R = Rz(c)*Rx(b)*Rz(a)
-        r(1) = acos(R(1, 1));
+        // 标准公式(数值验证): b=acos(R(2,2)), a=atan2(R(2,0),R(2,1)), c=atan2(R(0,2),-R(1,2))
+        r(1) = acos(std::min(1.0, std::max(-1.0, R(2, 2))));
         const double s = sin(r(1));
         if (fabs(s) < 1e-9) { r(0) = atan2(-R(0, 1), R(0, 0)); r(2) = 0; }
-        else { r(0) = atan2(R(0, 1) * -1.0 / 1.0 * -1, s) ; r(0) = atan2(-R(2, 1), R(0, 1)); r(2) = atan2(R(1, 2), R(1, 0)); }
+        else {
+            r(0) = atan2(R(2, 0), R(2, 1));
+            r(2) = atan2(R(0, 2), -R(1, 2));
+        }
     }
     return r;
 }
