@@ -52,6 +52,11 @@ MainWindow::MainWindow(QWidget* parent)
     m_solvePage = new SolvePage(*m_proj);
     m_refinePage = new RefinePage(*m_proj);
     m_reportPage = new ReportPage(*m_proj);
+    // 关键动作前兜底同步配置(不依赖导航信号): 检测/求解/平差都用工程 cfg
+    const auto sync = [this]() { m_configPage->saveToProject(); };
+    m_dataPage->setSyncHook(sync);
+    m_solvePage->setSyncHook(sync);
+    m_refinePage->setSyncHook(sync);
 
     addPageNode(tr("首页"), m_homePage, ElaIconType::None);
     addPageNode(tr("相机与标定板配置"), m_configPage, ElaIconType::Camera);
@@ -101,6 +106,10 @@ void MainWindow::onNavChanged(const QString& nodeKey)
     if (m_curNode == tr("相机与标定板配置") && nodeKey != m_curNode)
         m_configPage->saveToProject();
     m_curNode = nodeKey;
+    // 每次进入数据/求解/平差页前都兜底同步一次配置
+    // (导航 nodeKey 匹配若失效, 之前的写回会被跳过 -> 检测用默认参数)
+    if (nodeKey != tr("首页"))
+        m_configPage->saveToProject();
     if (nodeKey == tr("数据采集 / 导入")) m_dataPage->reload();
     if (nodeKey == tr("手眼求解")) m_solvePage->refresh();
     if (nodeKey == tr("平差与粗差剔除")) m_refinePage->refresh();

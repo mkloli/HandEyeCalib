@@ -361,8 +361,15 @@ void DataPage::importPoses()
 
 void DataPage::detectAll()
 {
+    // 兜底同步: 不依赖导航信号, 检测前把配置页当前 UI 写回工程
+    if (m_syncCfg) m_syncCfg();
     int ok = 0, fail = 0, nMulti = 0;
     double sumDev = 0;
+    // 诊断: 实际使用的检测参数(核对 UI 配置是否同步到工程)
+    const auto& b = m_proj.cfg.board;
+    QString diag = tr("[参数] 板型: %1, %2x%3, 边长/圆心距 %4mm\n")
+                       .arg(b.type == hc::BoardType::Chessboard ? tr("棋盘格") : tr("圆点阵"))
+                       .arg(b.cols).arg(b.rows).arg(b.spacing, 0, 'f', 2);
     for (auto& st : m_proj.stations) {
         st.features.clear();
         st.detectOk = false;
@@ -406,7 +413,7 @@ void DataPage::detectAll()
         if (used.size() > 1) { ++nMulti; sumDev += maxDev; }
     }
     reload();
-    QString msg = tr("成功 %1, 失败 %2").arg(ok).arg(fail);
+    QString msg = diag + tr("成功 %1, 失败 %2").arg(ok).arg(fail);
     if (nMulti > 0)
         msg += tr("\n多帧平均: %1 个站位, 平均帧间最大偏差 %2 px（噪声约降为 1/√N）")
                    .arg(nMulti).arg(sumDev / nMulti, 0, 'f', 3);

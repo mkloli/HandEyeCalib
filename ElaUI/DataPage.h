@@ -9,6 +9,7 @@
 #include <ElaText.h>
 #include <QStringListModel>
 #include <QStandardItemModel.h>
+#include <functional>
 
 class ImageView;
 struct CalibProject;
@@ -21,6 +22,7 @@ class DataPage : public QWidget
 public:
     explicit DataPage(CalibProject& proj, QWidget* parent = nullptr);
     void reload();       // 配置变化后重建
+    void setSyncHook(std::function<void()> fn) { m_syncCfg = std::move(fn); } // 检测前兜底同步配置
 
 private slots:
     void importImages();
@@ -41,4 +43,5 @@ private:
     ElaTableView* m_poseTable = nullptr;
     QStandardItemModel* m_poseModel = nullptr;
     ElaText* m_hint = nullptr;
+    std::function<void()> m_syncCfg;
 };

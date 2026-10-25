@@ -15,6 +15,9 @@ class MainWindow : public ElaWindow
 public:
     explicit MainWindow(QWidget* parent = nullptr);
 
+    // 兜底同步: 配置页 UI -> 工程(检测/求解前调用, 不依赖导航信号)
+    void syncConfigToProject();
+
 private slots:
     void showAbout();
     void newProject();

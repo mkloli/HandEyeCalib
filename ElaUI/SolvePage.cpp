@@ -98,6 +98,8 @@ void SolvePage::refresh()
 
 void SolvePage::solve()
 {
+    // 兜底同步: 不依赖导航信号, 求解前把配置页当前 UI 写回工程
+    if (m_syncCfg) m_syncCfg();
     const auto& st = m_proj.stations;
     // 1. 板位姿: 已有 T_cb 则用, 否则现算
     // g2b/t2c/valid 与工程站位一一对应, 再由 pickStations 统一筛选并给出原始下标映射

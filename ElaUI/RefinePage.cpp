@@ -86,6 +86,7 @@ void RefinePage::refresh()
 
 void RefinePage::jointRefine()
 {
+    if (m_syncCfg) m_syncCfg();
     if (!m_proj.solved) {
         QMessageBox::warning(this, tr("提示"), tr("请先在第4步完成求解"));
         return;
@@ -147,6 +148,7 @@ void RefinePage::jointRefine()
 
 void RefinePage::refine()
 {
+    if (m_syncCfg) m_syncCfg();
     if (!m_proj.solved) {
         QMessageBox::warning(this, tr("提示"), tr("请先在第4步完成求解"));
         return;
