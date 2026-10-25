@@ -225,17 +225,27 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     connect(m_detectBtn, &ElaPushButton::clicked, this, &DataPage::detectAll);
     connect(m_list->selectionModel(), &QItemSelectionModel::currentChanged,
             this, [this](const QModelIndex& cur, const QModelIndex&) { currentStationChanged(cur); });
-    // 右键菜单: 手动剔除/恢复站位(非破坏, excluded 只影响求解/平差)
+    // 右键菜单: 手动剔除/恢复(非破坏, excluded 只影响求解/平差) + 移除(彻底删除站位)
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_list, &ElaListView::customContextMenuRequested, this, [this](const QPoint& pos) {
         const int row = m_list->currentIndex().row();
         if (row < 0 || row >= (int)m_proj.stations.size()) return;
         QMenu menu(this);
         const bool ex = m_proj.stations[row].excluded;
-        QAction* act = menu.addAction(ex ? tr("恢复该站位(参与求解)")
-                                         : tr("剔除该站位(不参与求解, 数据保留)"));
-        connect(act, &QAction::triggered, this, [this, row, ex]() {
+        QAction* actEx = menu.addAction(ex ? tr("恢复该站位(参与求解)")
+                                           : tr("剔除该站位(不参与求解, 数据保留)"));
+        menu.addSeparator();
+        QAction* actDel = menu.addAction(tr("移除该站位(彻底删除, 误加的图用这个)"));
+        connect(actEx, &QAction::triggered, this, [this, row, ex]() {
             m_proj.stations[row].excluded = !ex;
+            reload();
+        });
+        connect(actDel, &QAction::triggered, this, [this, row]() {
+            const auto r = QMessageBox::question(this, tr("移除站位"),
+                tr("确定移除站位 %1?\n其图片/点云引用与已检测特征将一并删除(文件本身不受影响)。")
+                    .arg(row + 1));
+            if (r != QMessageBox::Yes) return;
+            m_proj.stations.erase(m_proj.stations.begin() + row);
             reload();
         });
         menu.exec(m_list->viewport()->mapToGlobal(pos));
