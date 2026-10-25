@@ -22,11 +22,13 @@ static QWidget* makePlaceholder(const QString& title, const QString& desc)
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(48, 48, 48, 48);
     lay->setSpacing(24);
-    auto* t = new ElaText(title, 42);
+    auto* t = new ElaText(title);
     t->setTextStyle(ElaTextType::TitleLarge);
+    t->setTextPixelSize(42);
     t->setAlignment(Qt::AlignCenter);
-    auto* d = new ElaText(desc, 18);
+    auto* d = new ElaText(desc);
     d->setTextStyle(ElaTextType::Body);
+    d->setTextPixelSize(18); // setTextStyle 会重置字号, 必须在其后调用
     d->setIsWrapAnywhere(true);
     d->setAlignment(Qt::AlignCenter);
     lay->addStretch(2);
@@ -72,9 +74,9 @@ MainWindow::MainWindow(QWidget* parent)
         else onNavChanged(key);
     });
 
-    // 个人名片: 头像(工程内图片文件) + 标题 lmk; 副标题必须显式置空(Ela 内置默认值是作者邮箱)
+    // 个人名片: 头像(png, jpg 需 imageformats 插件) + 标题 lmk; 副标题必须显式置空(Ela 内置默认值是作者邮箱)
     setUserInfoCardVisible(true);
-    setUserInfoCardPixmap(QPixmap(QApplication::applicationDirPath() + "/avatar.jpg"));
+    setUserInfoCardPixmap(QPixmap(QApplication::applicationDirPath() + "/avatar.png"));
     setUserInfoCardTitle("lmk");
     setUserInfoCardSubTitle(QString());
 
