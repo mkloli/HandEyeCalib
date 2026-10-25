@@ -1,0 +1,5 @@
+<RCC>
+	<qresource prefix="/include">
+		<file alias="Font/ElaAwesome.ttf">ela_include/Font/ElaAwesome.ttf</file>
+	</qresource>
+</RCC>

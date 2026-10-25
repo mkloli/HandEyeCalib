@@ -1,0 +1,43 @@
+﻿#pragma once
+#include <ElaCheckBox.h>
+#include <ElaComboBox.h>
+#include <ElaDoubleSpinBox.h>
+#include <ElaSpinBox.h>
+#include <QWidget>
+
+class ElaComboBox;
+class ElaSpinBox;
+class ElaDoubleSpinBox;
+class ElaCheckBox;
+class QLabel;
+struct CalibProject;
+
+// 第2步: 相机与标定板配置
+class ConfigPage : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit ConfigPage(CalibProject& proj, QWidget* parent = nullptr);
+    void saveToProject();   // 离开页面/求解前调用
+
+private:
+    void onBoardTypeChanged();
+
+    CalibProject& m_proj;
+    ElaComboBox* m_mode = nullptr;
+    ElaComboBox* m_camType = nullptr;
+    ElaComboBox* m_boardType = nullptr;
+    ElaSpinBox* m_cols = nullptr;
+    ElaSpinBox* m_rows = nullptr;
+    ElaDoubleSpinBox* m_spacing = nullptr;
+    ElaDoubleSpinBox* m_circleDia = nullptr;
+    ElaComboBox* m_poseType = nullptr;
+    ElaComboBox* m_rpyOrder = nullptr;
+    ElaComboBox* m_axisFrame = nullptr;
+    ElaComboBox* m_unit = nullptr;
+    ElaCheckBox* m_allPairsChk = nullptr;
+    ElaCheckBox* m_lockRotChk = nullptr;
+    ElaDoubleSpinBox* m_mountRpy[3] = { nullptr, nullptr, nullptr };
+    ElaDoubleSpinBox* m_mountPrior[3] = { nullptr, nullptr, nullptr };
+    std::vector<ElaCheckBox*> m_axes;
+};

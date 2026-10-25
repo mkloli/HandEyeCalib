@@ -1,0 +1,57 @@
+# 构建产物
+x64/
+*.obj
+*.pdb
+*.ipdb
+*.iobj
+*.idb
+*.log
+*.tlog
+*.lastbuildstate
+*.unsuccessfulbuild
+.vs/
+
+# Qt 生成物
+moc_*.cpp
+qrc_*.cpp
+ui_*.h
+
+# 运行时 DLL 已单独部署, 不入库
+*.dll
+
+# 发布版(可直接运行的 Release 目录: exe + 运行库, 不含 pdb)
+# 放在最底以便覆盖上面的 *.dll / *.exe 排除规则
+!ElaUI/release/
+!ElaUI/release/**
+!ElaUI/release/*.exe
+!ElaUI/release/*.dll
+!ElaUI/release/**/*.dll
+
+# 本地工程数据
+*.hec
+report.html
+result.csv
+
+# 临时
+*.obj.orig
+Thumbs.db
+
+sim/*.exe
+sim/*.obj
+sim/build/
+sim/**/*.exe
+sim/**/*.obj
+*.ilk
+*.exe
+*.pdb
+*.obj
+*.ilk
+*.exe
+
+# 发布版(可直接运行的 Release 包: exe + Qt/OpenCV 运行库, 不含 pdb)
+# 放在最后, 以便覆盖上面的 *.dll / *.exe 排除规则
+!release/
+!release/**
+!release/*.exe
+!release/*.dll
+!release/**/*.dll
