@@ -64,9 +64,10 @@ MainWindow::MainWindow(QWidget* parent)
         else onNavChanged(key);
     });
 
-    // 个人名片: 标题 lmk, 不设副标题(邮箱)
+    // 个人名片: 标题 lmk; 副标题必须显式置空(Ela 内置默认值是作者邮箱)
     setUserInfoCardVisible(true);
     setUserInfoCardTitle("lmk");
+    setUserInfoCardSubTitle(QString());
 
     // 启动主题: 只恢复上次记忆, 不提供运行时切换
     QSettings s;
