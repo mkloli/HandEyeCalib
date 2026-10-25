@@ -8,23 +8,31 @@
 #include "ProjectIO.h"
 #include "ElaTheme.h"
 #include <ElaMessageBar.h>
-#include <QLabel>
+#include <ElaText.h>
 #include <QVBoxLayout>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QSettings>
+#include <QPixmap>
+#include <QApplication>
 
 static QWidget* makePlaceholder(const QString& title, const QString& desc)
 {
     auto* w = new QWidget;
     auto* lay = new QVBoxLayout(w);
-    auto* t = new QLabel(title);
-    QFont f = t->font(); f.setPointSize(14); f.setBold(true); t->setFont(f);
-    auto* d = new QLabel(desc); d->setWordWrap(true);
-    lay->addStretch();
+    lay->setContentsMargins(48, 48, 48, 48);
+    lay->setSpacing(24);
+    auto* t = new ElaText(title, 42);
+    t->setTextStyle(ElaTextType::TitleLarge);
+    t->setAlignment(Qt::AlignCenter);
+    auto* d = new ElaText(desc, 18);
+    d->setTextStyle(ElaTextType::Body);
+    d->setIsWrapAnywhere(true);
+    d->setAlignment(Qt::AlignCenter);
+    lay->addStretch(2);
     lay->addWidget(t, 0, Qt::AlignCenter);
     lay->addWidget(d, 0, Qt::AlignCenter);
-    lay->addStretch();
+    lay->addStretch(3);
     return w;
 }
 
@@ -64,8 +72,9 @@ MainWindow::MainWindow(QWidget* parent)
         else onNavChanged(key);
     });
 
-    // 个人名片: 标题 lmk; 副标题必须显式置空(Ela 内置默认值是作者邮箱)
+    // 个人名片: 头像(工程内图片文件) + 标题 lmk; 副标题必须显式置空(Ela 内置默认值是作者邮箱)
     setUserInfoCardVisible(true);
+    setUserInfoCardPixmap(QPixmap(QApplication::applicationDirPath() + "/avatar.jpg"));
     setUserInfoCardTitle("lmk");
     setUserInfoCardSubTitle(QString());
 
