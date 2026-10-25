@@ -8,7 +8,7 @@
 #include "ProjectIO.h"
 #include "ElaTheme.h"
 #include <ElaMessageBar.h>
-#include <ElaText.h>
+#include <QLabel>
 #include <QVBoxLayout>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -18,19 +18,18 @@
 
 static QWidget* makePlaceholder(const QString& title, const QString& desc)
 {
+    // 首页用 QLabel 而非 ElaText: ElaText 自绘 paintEvent 对换行/宽度收缩支持不可靠会截断
     auto* w = new QWidget;
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(48, 48, 48, 48);
     lay->setSpacing(24);
-    auto* t = new ElaText(title);
-    t->setTextStyle(ElaTextType::TitleLarge);
-    t->setTextPixelSize(42);
+    auto* t = new QLabel(title);
     t->setAlignment(Qt::AlignCenter);
-    auto* d = new ElaText(desc);
-    d->setTextStyle(ElaTextType::Body);
-    d->setTextPixelSize(18); // setTextStyle 会重置字号, 必须在其后调用
-    d->setIsWrapAnywhere(true);
+    t->setStyleSheet("font-size:42px; font-weight:600;");
+    auto* d = new QLabel(desc);
     d->setAlignment(Qt::AlignCenter);
+    d->setWordWrap(true);
+    d->setStyleSheet("font-size:18px;");
     lay->addStretch(2);
     lay->addWidget(t, 0, Qt::AlignCenter);
     lay->addWidget(d, 0, Qt::AlignCenter);
