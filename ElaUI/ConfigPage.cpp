@@ -171,3 +171,35 @@ void ConfigPage::saveToProject()
     }
     c.useAllPairs = m_allPairsChk ? m_allPairsChk->isChecked() : true;
 }
+
+void ConfigPage::loadFromProject()
+{
+    const auto& c = m_proj.cfg;
+    m_mode->setCurrentIndex((int)c.mode);
+    m_camType->setCurrentIndex((int)c.camType);
+    m_boardType->setCurrentIndex((int)c.board.type);
+    m_cols->setValue(c.board.cols);
+    m_rows->setValue(c.board.rows);
+    m_spacing->setValue(c.board.spacing);
+    m_circleDia->setValue(c.board.circleDiameter);
+    for (int i = 0; i < 6 && i < (int)m_axes.size(); ++i)
+        m_axes[i]->setChecked(i < 6 ? c.activeAxes[i] : true);
+    int pt;
+    switch (c.poseFmt.type) {
+    case hc::PoseFormat::Type::RpyDeg: pt = 0; break;
+    case hc::PoseFormat::Type::RpyRad: pt = 1; break;
+    case hc::PoseFormat::Type::Quat:   pt = c.poseFmt.quatWFirst ? 2 : 3; break;
+    default:                           pt = 4; break;
+    }
+    m_poseType->setCurrentIndex(pt);
+    m_rpyOrder->setCurrentIndex((int)c.poseFmt.order);
+    m_axisFrame->setCurrentIndex((int)c.poseFmt.frame);
+    m_unit->setCurrentIndex(c.lengthUnitMm ? 0 : 1);
+    m_lockRotChk->setChecked(c.lockRotation);
+    for (int i = 0; i < 3; ++i) {
+        m_mountRpy[i]->setValue(c.mountRpyDeg[i]);
+        m_mountPrior[i]->setValue(c.mountPriorTMm[i]);
+    }
+    if (m_allPairsChk) m_allPairsChk->setChecked(c.useAllPairs);
+    onBoardTypeChanged();
+}

@@ -56,6 +56,7 @@ void ReportPage::refresh()
 
 void ReportPage::exportHtml()
 {
+    if (m_syncCfg) m_syncCfg();
     if (!m_proj.solved) {
         QMessageBox::information(this, tr("提示"), tr("尚未求解, 无可导出内容"));
         return;
@@ -70,6 +71,7 @@ void ReportPage::exportHtml()
 
 void ReportPage::exportCsv()
 {
+    if (m_syncCfg) m_syncCfg();
     if (!m_proj.solved) {
         QMessageBox::information(this, tr("提示"), tr("尚未求解, 无可导出内容"));
         return;
@@ -84,6 +86,7 @@ void ReportPage::exportCsv()
 
 void ReportPage::copyMatrix()
 {
+    if (m_syncCfg) m_syncCfg();
     if (!m_proj.solved) return;
     const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
     Eigen::Matrix4d T = m_proj.handEye;

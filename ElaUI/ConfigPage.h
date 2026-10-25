@@ -19,6 +19,7 @@ class ConfigPage : public QWidget
 public:
     explicit ConfigPage(CalibProject& proj, QWidget* parent = nullptr);
     void saveToProject();   // 离开页面/求解前调用
+    void loadFromProject(); // 工程加载/新建后回填 UI(否则界面旧值会反向覆盖工程)
 
 private:
     void onBoardTypeChanged();

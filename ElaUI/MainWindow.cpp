@@ -57,6 +57,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_dataPage->setSyncHook(sync);
     m_solvePage->setSyncHook(sync);
     m_refinePage->setSyncHook(sync);
+    m_reportPage->setSyncHook(sync);
 
     addPageNode(tr("首页"), m_homePage, ElaIconType::None);
     addPageNode(tr("相机与标定板配置"), m_configPage, ElaIconType::Camera);
@@ -126,6 +127,7 @@ void MainWindow::newProject()
     m_refinePage->refresh();
     m_reportPage->refresh();
     navigation(tr("相机与标定板配置"));
+    m_configPage->loadFromProject(); // UI 回填默认值, 与空工程一致
     ElaMessageBar::success(ElaMessageBarType::TopRight, tr("工程"), tr("已新建工程"), 3000, this);
 }
 
@@ -146,6 +148,9 @@ void MainWindow::openProject()
     m_refinePage->refresh();
     m_reportPage->refresh();
     navigation(tr("相机与标定板配置"));
+    // 工程 -> 配置页 UI 回填: 否则界面输入框停留在旧值,
+    // 之后任何 saveToProject 都会把旧 UI 值覆盖掉刚加载的工程参数
+    m_configPage->loadFromProject();
     ElaMessageBar::success(ElaMessageBarType::TopRight, tr("工程"), tr("已打开 %1").arg(f), 3000, this);
 }
 

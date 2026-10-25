@@ -285,6 +285,7 @@ static QString frameGroupKey(const QString& path)
 
 void DataPage::importImages()
 {
+    if (m_syncCfg) m_syncCfg();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("选择图片/点云文件"),
         QString(), tr("图像 (*.png *.bmp *.jpg *.jpeg *.tif);;点云 (*.ply *.pcd);;全部 (*.*)"));
     if (files.isEmpty()) return;
@@ -335,6 +336,7 @@ void DataPage::importImages()
 
 void DataPage::importPoses()
 {
+    if (m_syncCfg) m_syncCfg();
     const QString f = QFileDialog::getOpenFileName(this, tr("选择位姿文件"), QString(),
         tr("位姿 (*.csv *.txt);;全部 (*.*)"));
     if (f.isEmpty()) return;
