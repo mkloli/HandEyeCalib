@@ -1,6 +1,4 @@
 ﻿#define _USE_MATH_DEFINES
-#include <ElaPushButton.h>
-#include <ElaPlainTextEdit.h>
 #include "SolvePage.h"
 #include "ProjectData.h"
 #include <hccore/HandEyeSolvers.h>
@@ -11,10 +9,6 @@
 #include <hccore/PoseConvert.h>
 #include <algorithm>
 #include <cmath>
-#include <QLabel>
-#include <ElaPushButton.h>
-#include <ElaPlainTextEdit.h>
-#include <QTableWidget>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -47,8 +41,11 @@ SolvePage::SolvePage(CalibProject& proj, QWidget* parent)
     auto* topRow = new QHBoxLayout;
     m_solveBtn = new ElaPushButton(tr("求解手眼"));
     m_solveBtn->setObjectName("navNext");
-    m_health = new QLabel(tr("未求解"));
-    m_obs = new QLabel;
+    m_health = new ElaText(tr("未求解"));
+    m_health->setTextStyle(ElaTextType::Body);
+    m_obs = new ElaText;
+    m_obs->setIsWrapAnywhere(true);
+    m_obs->setTextStyle(ElaTextType::Caption);
     topRow->addWidget(m_solveBtn);
     topRow->addWidget(m_health, 1);
     root->addLayout(topRow);
@@ -59,13 +56,22 @@ SolvePage::SolvePage(CalibProject& proj, QWidget* parent)
     m_matrix->setMaximumHeight(140);
     m_matrix->setPlaceholderText(tr("手眼矩阵 (求解后显示)"));
 
-    m_resTable = new QTableWidget(0, 4);
-    m_resTable->setHorizontalHeaderLabels({ tr("站位对"), tr("旋转残差(deg)"), tr("平移残差(mm)"), tr("重投影max(px)") });
+    m_resModel = new QStandardItemModel(0, 4, this);
+    m_resModel->setHorizontalHeaderLabels({ tr("站位对"), tr("旋转残差(deg)"), tr("平移残差(mm)"), tr("重投影max(px)") });
+    m_resTable = new ElaTableView;
+    m_resTable->setModel(m_resModel);
     m_resTable->horizontalHeader()->setStretchLastSection(true);
+    m_resTable->verticalHeader()->setVisible(false);
+    m_resTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_resTable->setSelectionBehavior(QAbstractItemView::SelectRows);
 
-    root->addWidget(new QLabel(tr("手眼矩阵:")));
+    auto* matTitle = new ElaText(tr("手眼矩阵:"));
+    matTitle->setTextStyle(ElaTextType::BodyStrong);
+    root->addWidget(matTitle);
     root->addWidget(m_matrix);
-    root->addWidget(new QLabel(tr("逐对残差:")), 0);
+    auto* resTitle = new ElaText(tr("逐对残差:"));
+    resTitle->setTextStyle(ElaTextType::BodyStrong);
+    root->addWidget(resTitle, 0);
     root->addWidget(m_resTable, 1);
 
     connect(m_solveBtn, &ElaPushButton::clicked, this, &SolvePage::solve);
@@ -76,7 +82,7 @@ void SolvePage::refresh()
     m_health->setText(tr("未求解"));
     m_obs->clear();
     m_matrix->clear();
-    m_resTable->setRowCount(0);
+    m_resModel->setRowCount(0);
 }
 
 void SolvePage::solve()
@@ -253,7 +259,7 @@ void SolvePage::solve()
         Eigen::Matrix4d Td = m_proj.handEye;
         for (int r = 0; r < 3; ++r) Td(r, 3) *= k;
         m_matrix->setPlainText(QString::fromStdString(hc::matrixToString(Td, 6)));
-        m_resTable->setRowCount(0);
+        m_resModel->setRowCount(0);
         return;
     }
     const auto rep = solveHandEye(in, eyeInHand, m_proj.cfg.useAllPairs);
@@ -294,17 +300,17 @@ m_health->setText(health);
     for (int r = 0; r < 3; ++r) T(r, 3) *= k;
     m_matrix->setPlainText(QString::fromStdString(hc::matrixToString(T, 6)));
 
-    m_resTable->setRowCount((int)pairRot.size());
+    m_resModel->setRowCount((int)pairRot.size());
     for (int i = 0; i < (int)pairRot.size(); ++i) {
         // 站位对用求解器给出的真实对(pairI/pairJ), 并经 srcIdx 还原成工程站位号
         const int ai = pairI[i], bi = pairJ[i];
         const int sa = (ai >= 0 && ai < (int)srcIdx.size()) ? srcIdx[ai] + 1 : ai + 1;
         const int sb = (bi >= 0 && bi < (int)srcIdx.size()) ? srcIdx[bi] + 1 : bi + 1;
-        m_resTable->setItem(i, 0, new QTableWidgetItem(QString("%1-%2").arg(sa).arg(sb)));
-        m_resTable->setItem(i, 1, new QTableWidgetItem(QString::number(pairRot[i], 'f', 4)));
-        m_resTable->setItem(i, 2, new QTableWidgetItem(QString::number(pairTr[i], 'f', 3)));
+        m_resModel->setItem(i, 0, new QStandardItem(QString("%1-%2").arg(sa).arg(sb)));
+        m_resModel->setItem(i, 1, new QStandardItem(QString::number(pairRot[i], 'f', 4)));
+        m_resModel->setItem(i, 2, new QStandardItem(QString::number(pairTr[i], 'f', 3)));
         const double ea = (sa - 1 >= 0 && sa - 1 < (int)st.size()) ? st[sa - 1].reprojErr : 0;
         const double eb = (sb - 1 >= 0 && sb - 1 < (int)st.size()) ? st[sb - 1].reprojErr : 0;
-        m_resTable->setItem(i, 3, new QTableWidgetItem(QString::number(std::max(ea, eb), 'f', 3)));
+        m_resModel->setItem(i, 3, new QStandardItem(QString::number(std::max(ea, eb), 'f', 3)));
     }
 }

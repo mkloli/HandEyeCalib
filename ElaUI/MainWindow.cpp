@@ -7,10 +7,8 @@
 #include "ProjectData.h"
 #include "ProjectIO.h"
 #include "ElaTheme.h"
-#include <ElaIconButton.h>
 #include <ElaMessageBar.h>
 #include <QLabel>
-#include <QPushButton>
 #include <QVBoxLayout>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -66,15 +64,14 @@ MainWindow::MainWindow(QWidget* parent)
         else onNavChanged(key);
     });
 
-    // 主题切换按钮放 AppBar 自定义区
-    auto* themeBtn = new ElaIconButton(ElaIconType::MoonStars, 22);
-    themeBtn->setToolTip(tr("黑白双主题即时切换"));
+    // 个人名片: 标题 lmk, 不设副标题(邮箱)
+    setUserInfoCardVisible(true);
+    setUserInfoCardTitle("lmk");
+
+    // 启动主题: 只恢复上次记忆, 不提供运行时切换
     QSettings s;
-    themeBtn->setIsSelected(s.value("theme", "light").toString() == "dark");
-    if (themeBtn->getIsSelected())
+    if (s.value("theme", "light").toString() == "dark")
         eTheme->setThemeMode(ElaThemeType::Dark);
-    connect(themeBtn, &ElaIconButton::clicked, this, &MainWindow::toggleTheme);
-    setCustomWidget(ElaAppBarType::CustomArea::RightArea, themeBtn);
 
     m_curNode = tr("首页");
 }
@@ -145,14 +142,6 @@ void MainWindow::saveProject()
     }
     m_projectPath = f;
     ElaMessageBar::success(ElaMessageBarType::TopRight, tr("工程"), tr("已保存 %1").arg(f), 3000, this);
-}
-
-void MainWindow::toggleTheme()
-{
-    const bool dark = eTheme->getThemeMode() == ElaThemeType::Light;
-    eTheme->setThemeMode(dark ? ElaThemeType::Dark : ElaThemeType::Light);
-    QSettings s;
-    s.setValue("theme", dark ? "dark" : "light");
 }
 
 void MainWindow::showAbout()

@@ -1,16 +1,17 @@
 ﻿#pragma once
-#include <ElaPushButton.h>
-#include <ElaCheckBox.h>
 #include <QWidget>
 #include <QImage>
 #include <opencv2/core.hpp>
+#include <ElaListView.h>
+#include <ElaTableView.h>
+#include <ElaPushButton.h>
+#include <ElaCheckBox.h>
+#include <ElaText.h>
+#include <QStringListModel>
+#include <QStandardItemModel.h>
 
-class QListWidget;
-class QLabel;
-class ElaPushButton;
-class QTableWidget;
-class ElaCheckBox;
 class ImageView;
+struct CalibProject;
 struct CalibProject;
 
 // 第3步: 数据采集/导入 —— 左站位列表 + 右检测预览 + 位姿表
@@ -25,17 +26,19 @@ private slots:
     void importImages();
     void importPoses();
     void detectAll();
-    void currentStationChanged(int row);
+    void currentStationChanged(const QModelIndex& cur);
 
 private:
     void showPreview(int row);
     QImage cvToQImage(const cv::Mat& mat) const;
 
     CalibProject& m_proj;
-    QListWidget* m_list = nullptr;
+    ElaListView* m_list = nullptr;
+    QStringListModel* m_listModel = nullptr;
     ImageView* m_preview = nullptr;   // 可缩放平移的图像预览
     ElaPushButton* m_detectBtn = nullptr;
     ElaCheckBox* m_multiFrameChk = nullptr;
-    QTableWidget* m_poseTable = nullptr;
-    QLabel* m_hint = nullptr;
+    ElaTableView* m_poseTable = nullptr;
+    QStandardItemModel* m_poseModel = nullptr;
+    ElaText* m_hint = nullptr;
 };

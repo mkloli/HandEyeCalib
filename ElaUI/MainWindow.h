@@ -16,7 +16,6 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
 
 private slots:
-    void toggleTheme();
     void showAbout();
     void newProject();
     void openProject();

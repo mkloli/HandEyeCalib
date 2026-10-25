@@ -1,17 +1,14 @@
 ﻿#pragma once
-#include <ElaPushButton.h>
-#include <ElaCheckBox.h>
-#include <ElaPlainTextEdit.h>
 #include <QWidget>
+#include <ElaTableView.h>
+#include <ElaPushButton.h>
+#include <ElaPlainTextEdit.h>
+#include <ElaCheckBox.h>
+#include <ElaText.h>
+#include <QStandardItemModel.h>
 
-class ElaPushButton;
-class QLabel;
-class QTableWidget;
-class ElaPlainTextEdit;
-class ElaCheckBox;
 struct CalibProject;
 
-// 第5步: 平差与粗差剔除 (+ 可选联合光束法平差)
 class RefinePage : public QWidget
 {
     Q_OBJECT
@@ -28,8 +25,9 @@ private:
     ElaPushButton* m_refineBtn = nullptr;
     ElaPushButton* m_baBtn = nullptr;
     ElaCheckBox* m_baIntrChk = nullptr;
-    QLabel* m_summary = nullptr;
-    QLabel* m_baSummary = nullptr;
-    QTableWidget* m_resTable = nullptr;
+    ElaText* m_summary = nullptr;
+    ElaText* m_baSummary = nullptr;
+    ElaTableView* m_resTable = nullptr;
+    QStandardItemModel* m_resModel = nullptr;
     ElaPlainTextEdit* m_matrix = nullptr;
 };

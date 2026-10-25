@@ -1,13 +1,11 @@
 ﻿#pragma once
+#include <QWidget>
 #include <ElaPushButton.h>
 #include <ElaPlainTextEdit.h>
-#include <QWidget>
+#include <ElaText.h>
 
-class ElaPlainTextEdit;
-class ElaPushButton;
 struct CalibProject;
 
-// 第6步: 结果报告
 class ReportPage : public QWidget
 {
     Q_OBJECT

@@ -1,7 +1,4 @@
 ﻿#define _USE_MATH_DEFINES
-#include <ElaPushButton.h>
-#include <ElaCheckBox.h>
-#include <ElaPlainTextEdit.h>
 #include "RefinePage.h"
 #include "ProjectData.h"
 #include <hccore/HandEyeRefiner.h>
@@ -9,15 +6,10 @@
 #include <hccore/BoardDetector.h>
 #include <hccore/PoseConvert.h>
 #include <cmath>
-#include <ElaPushButton.h>
-#include <QLabel>
-#include <QTableWidget>
-#include <ElaPlainTextEdit.h>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
-#include <ElaCheckBox.h>
 #include <QApplication>
 #include <vector>
 
@@ -43,7 +35,8 @@ RefinePage::RefinePage(CalibProject& proj, QWidget* parent)
     auto* top = new QHBoxLayout;
     m_refineBtn = new ElaPushButton(tr("平差与粗差剔除"));
     m_refineBtn->setObjectName("navNext");
-    m_summary = new QLabel(tr("未平差"));
+    m_summary = new ElaText(tr("未平差"));
+    m_summary->setTextStyle(ElaTextType::Body);
     top->addWidget(m_refineBtn);
     top->addWidget(m_summary, 1);
     root->addLayout(top);
@@ -55,15 +48,22 @@ RefinePage::RefinePage(CalibProject& proj, QWidget* parent)
     m_baIntrChk = new ElaCheckBox(tr("同时优化内参"));
     m_baIntrChk->setChecked(true);
     m_baIntrChk->setToolTip(tr("站位 ≥10 时建议勾选; 站位少时内参病态, 自动强制关闭"));
-    m_baSummary = new QLabel;
+    m_baSummary = new ElaText;
+    m_baSummary->setIsWrapAnywhere(true);
+    m_baSummary->setTextStyle(ElaTextType::Caption);
     baRow->addWidget(m_baBtn);
     baRow->addWidget(m_baIntrChk);
     baRow->addWidget(m_baSummary, 1);
     root->addLayout(baRow);
 
-    m_resTable = new QTableWidget(0, 5);
-    m_resTable->setHorizontalHeaderLabels({ tr("增量对"), tr("旋转残差(deg)"), tr("平移残差(mm)"), tr("权重"), tr("状态") });
+    m_resModel = new QStandardItemModel(0, 5, this);
+    m_resModel->setHorizontalHeaderLabels({ tr("增量对"), tr("旋转残差(deg)"), tr("平移残差(mm)"), tr("权重"), tr("状态") });
+    m_resTable = new ElaTableView;
+    m_resTable->setModel(m_resModel);
     m_resTable->horizontalHeader()->setStretchLastSection(true);
+    m_resTable->verticalHeader()->setVisible(false);
+    m_resTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_resTable->setSelectionBehavior(QAbstractItemView::SelectRows);
 
     m_matrix = new ElaPlainTextEdit;
     m_matrix->setReadOnly(true);
@@ -80,7 +80,7 @@ void RefinePage::refresh()
 {
     m_summary->setText(tr("未平差"));
     m_baSummary->clear();
-    m_resTable->setRowCount(0);
+    m_resModel->setRowCount(0);
     m_matrix->clear();
 }
 
@@ -213,7 +213,7 @@ void RefinePage::refine()
     for (int r = 0; r < 3; ++r) T(r, 3) *= k;
     m_matrix->setPlainText(QString::fromStdString(hc::matrixToString(T, 6)));
 
-    m_resTable->setRowCount((int)rep.rotDeg.size());
+    m_resModel->setRowCount((int)rep.rotDeg.size());
     for (int i = 0; i < (int)rep.rotDeg.size(); ++i) {
         // 真实增量对: rep.pairI/pairJ 是 final 子集下标 → finalSrcIdx → 筛选后下标 → 工程站位号
         int sa = i + 1, sb = i + 2;
@@ -224,12 +224,12 @@ void RefinePage::refine()
             sa = (fa >= 0 && fa < (int)srcIdx.size()) ? srcIdx[fa] + 1 : fa + 1;
             sb = (fb >= 0 && fb < (int)srcIdx.size()) ? srcIdx[fb] + 1 : fb + 1;
         }
-        m_resTable->setItem(i, 0, new QTableWidgetItem(QString("%1-%2").arg(sa).arg(sb)));
-        m_resTable->setItem(i, 1, new QTableWidgetItem(QString::number(rep.rotDeg[i], 'f', 4)));
-        m_resTable->setItem(i, 2, new QTableWidgetItem(QString::number(rep.transMm[i], 'f', 3)));
-        m_resTable->setItem(i, 3, new QTableWidgetItem(QString::number(rep.weight[i], 'f', 3)));
-        QTableWidgetItem* it = new QTableWidgetItem(rep.outlier[i] ? tr("粗差") : tr("正常"));
+        m_resModel->setItem(i, 0, new QStandardItem(QString("%1-%2").arg(sa).arg(sb)));
+        m_resModel->setItem(i, 1, new QStandardItem(QString::number(rep.rotDeg[i], 'f', 4)));
+        m_resModel->setItem(i, 2, new QStandardItem(QString::number(rep.transMm[i], 'f', 3)));
+        m_resModel->setItem(i, 3, new QStandardItem(QString::number(rep.weight[i], 'f', 3)));
+        QStandardItem* it = new QStandardItem(rep.outlier[i] ? tr("粗差") : tr("正常"));
         it->setForeground(rep.outlier[i] ? QBrush(QColor(220, 60, 60)) : QBrush(QColor(60, 180, 60)));
-        m_resTable->setItem(i, 4, it);
+        m_resModel->setItem(i, 4, it);
     }
 }

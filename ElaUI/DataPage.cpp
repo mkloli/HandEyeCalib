@@ -1,21 +1,15 @@
-﻿#include <ElaPushButton.h>
-#include <ElaCheckBox.h>
-#include "DataPage.h"
+﻿#include "DataPage.h"
 #include "ProjectData.h"
 #include <hccore/BoardDetector.h>
 #include <hccore/PoseLoader.h>
-#include <QListWidget>
-#include <QLabel>
-#include <ElaPushButton.h>
-#include <QTableWidget>
 #include <QFileDialog>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QMessageBox>
 #include <QHeaderView>
-#include <ElaCheckBox.h>
 #include <QFileInfo>
 #include <QMenu>
+#include <QItemSelectionModel>
 #include <QRegularExpression>
 #include <QMap>
 #include <QPainter>
@@ -174,12 +168,16 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     btnRow->addWidget(btnPose);
     btnRow->addWidget(m_detectBtn);
     btnRow->addWidget(m_multiFrameChk);
-    m_list = new QListWidget;
+    m_listModel = new QStringListModel(this);
+    m_list = new ElaListView;
+    m_list->setModel(m_listModel);
+    m_list->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     leftL->addLayout(btnRow);
     leftL->addWidget(m_list, 1);
-    m_hint = new QLabel;
-    m_hint->setWordWrap(true);
+    m_hint = new ElaText;
+    m_hint->setIsWrapAnywhere(true);
+    m_hint->setTextStyle(ElaTextType::Caption);
     leftL->addWidget(m_hint);
     left->setMinimumWidth(300);
 
@@ -194,13 +192,17 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     previewBox->setMinimumWidth(440);
 
     // 右: 位姿表(原值+换算双显示)
-    m_poseTable = new QTableWidget(0, 8);
+    m_poseModel = new QStandardItemModel(0, 8, this);
     const QStringList headers = { tr("站"), tr("x"), tr("y"), tr("z"), tr("qw"), tr("qx"), tr("qy"), tr("qz") };
-    m_poseTable->setHorizontalHeaderLabels(headers);
+    m_poseModel->setHorizontalHeaderLabels(headers);
+    m_poseTable = new ElaTableView;
+    m_poseTable->setModel(m_poseModel);
     m_poseTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_poseTable->horizontalHeader()->setStretchLastSection(true);
     m_poseTable->setMinimumWidth(320);
     m_poseTable->verticalHeader()->setVisible(false);
+    m_poseTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_poseTable->setSelectionBehavior(QAbstractItemView::SelectRows);
 
     root->addWidget(left, 0);
     root->addWidget(previewBox, 1);
@@ -209,11 +211,12 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     connect(btnImg, &ElaPushButton::clicked, this, &DataPage::importImages);
     connect(btnPose, &ElaPushButton::clicked, this, &DataPage::importPoses);
     connect(m_detectBtn, &ElaPushButton::clicked, this, &DataPage::detectAll);
-    connect(m_list, &QListWidget::currentRowChanged, this, &DataPage::currentStationChanged);
+    connect(m_list->selectionModel(), &QItemSelectionModel::currentChanged,
+            this, [this](const QModelIndex& cur, const QModelIndex&) { currentStationChanged(cur); });
     // 右键菜单: 手动剔除/恢复站位(非破坏, excluded 只影响求解/平差)
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(m_list, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
-        const int row = m_list->currentRow();
+    connect(m_list, &ElaListView::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const int row = m_list->currentIndex().row();
         if (row < 0 || row >= (int)m_proj.stations.size()) return;
         QMenu menu(this);
         const bool ex = m_proj.stations[row].excluded;
@@ -229,8 +232,8 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
 
 void DataPage::reload()
 {
-    m_list->clear();
-    m_poseTable->setRowCount(0);
+    QStringList rows;
+    m_poseModel->setRowCount(0);
     for (size_t i = 0; i < m_proj.stations.size(); ++i) {
         const auto& st = m_proj.stations[i];
         QString label = QString("%1  ").arg((int)i + 1);
@@ -240,17 +243,18 @@ void DataPage::reload()
         if (st.framesUsed > 1)
             label += tr("[%1帧 ±%2px] ").arg(st.framesUsed).arg(st.frameDevPx, 0, 'f', 2);
         if (st.hasImage) label += fs::path(st.imagePath.toStdWString()).filename().string().c_str();
-        m_list->addItem(label);
-        int r = m_poseTable->rowCount();
-        m_poseTable->insertRow(r);
+        rows << label;
+        int r = m_poseModel->rowCount();
+        m_poseModel->insertRow(r);
         const auto q = hc::matrixToQuat(st.robotPose);
         const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
         const auto vals = QList<double>{ st.robotPose(0,3)*k, st.robotPose(1,3)*k, st.robotPose(2,3)*k,
                                          q.w(), q.x(), q.y(), q.z() };
-        m_poseTable->setItem(r, 0, new QTableWidgetItem(QString::number((int)i + 1)));
+        m_poseModel->setItem(r, 0, new QStandardItem(QString::number((int)i + 1)));
         for (int c = 0; c < 7; ++c)
-            m_poseTable->setItem(r, c + 1, new QTableWidgetItem(QString::number(vals[c], 'f', 4)));
+            m_poseModel->setItem(r, c + 1, new QStandardItem(QString::number(vals[c], 'f', 4)));
     }
+    m_listModel->setStringList(rows);
     m_hint->setText(tr("建议 ≥10 站, 旋转覆盖 ≥30°; 当前 %1 站\n预览: 滚轮缩放 / 左键拖拽平移 / 双击复位")
                       .arg((int)m_proj.stations.size()));
 }
@@ -407,8 +411,9 @@ QImage DataPage::cvToQImage(const cv::Mat& mat) const
     return QImage(mat.data, mat.cols, mat.rows, (int)mat.step, QImage::Format_Grayscale8).copy();
 }
 
-void DataPage::currentStationChanged(int row)
+void DataPage::currentStationChanged(const QModelIndex& cur)
 {
+    const int row = cur.isValid() ? cur.row() : -1;
     if (row < 0 || row >= (int)m_proj.stations.size()) return;
     const auto& st = m_proj.stations[row];
     if (st.imagePath.isEmpty()) {

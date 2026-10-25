@@ -1,12 +1,8 @@
 ﻿#define _USE_MATH_DEFINES
-#include <ElaPushButton.h>
-#include <ElaPlainTextEdit.h>
 #include "ReportPage.h"
 #include "ProjectData.h"
 #include "ProjectIO.h"
 #include <hccore/PoseConvert.h>
-#include <ElaPlainTextEdit.h>
-#include <ElaPushButton.h>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFileDialog>

@@ -1,18 +1,34 @@
-﻿#include <ElaCheckBox.h>
-#include <ElaComboBox.h>
-#include <ElaDoubleSpinBox.h>
-#include <ElaSpinBox.h>
-#include "ConfigPage.h"
+﻿#include "ConfigPage.h"
 #include "ProjectData.h"
-#include <ElaComboBox.h>
-#include <ElaSpinBox.h>
-#include <ElaDoubleSpinBox.h>
 #include <ElaCheckBox.h>
+#include <ElaComboBox.h>
+#include <ElaDoubleSpinBox.h>
+#include <ElaSpinBox.h>
+#include <ElaScrollPageArea.h>
+#include <ElaText.h>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+
+// Ela 卡片分组: 标题(ElaText) + 表单, 替代 QGroupBox
+static QWidget* makeCard(const QString& title)
+{
+    auto* card = new ElaScrollPageArea;
+    auto* lay = new QVBoxLayout(card);
+    lay->setContentsMargins(12, 8, 12, 12);
+    auto* t = new ElaText(title);
+    t->setTextStyle(ElaTextType::Title);
+    lay->addWidget(t);
+    auto* body = new QVBoxLayout;
+    lay->addLayout(body);
+    card->setProperty("bodyLay", QVariant::fromValue(static_cast<void*>(body)));
+    return card;
+}
+static QVBoxLayout* cardBody(QWidget* card)
+{
+    return static_cast<QVBoxLayout*>(card->property("bodyLay").value<void*>());
+}
 
 ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     : QWidget(parent), m_proj(proj)
@@ -20,8 +36,9 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     auto* root = new QVBoxLayout(this);
 
     // --- 标定模式 ---
-    auto* gMode = new QGroupBox(tr("标定模式"));
-    auto* fMode = new QFormLayout(gMode);
+    auto* gMode = makeCard(tr("标定模式"));
+    auto* fMode = new QFormLayout;
+    cardBody(gMode)->addLayout(fMode);
     m_mode = new ElaComboBox;
     m_mode->addItem(tr("眼在手上 (相机装法兰)"));
     m_mode->addItem(tr("眼在手外 (相机固定)"));
@@ -32,8 +49,9 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     fMode->addRow(tr("相机类型:"), m_camType);
 
     // --- 标定板 ---
-    auto* gBoard = new QGroupBox(tr("标定板"));
-    auto* fBoard = new QFormLayout(gBoard);
+    auto* gBoard = makeCard(tr("标定板"));
+    auto* fBoard = new QFormLayout;
+    cardBody(gBoard)->addLayout(fBoard);
     m_boardType = new ElaComboBox;
     m_boardType->addItem(tr("棋盘格"));
     m_boardType->addItem(tr("对称圆点阵"));
@@ -50,8 +68,9 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     connect(m_boardType, QOverload<int>::of(&ElaComboBox::currentIndexChanged), this, &ConfigPage::onBoardTypeChanged);
 
     // --- 机械臂 ---
-    auto* gRobot = new QGroupBox(tr("机械臂 (3-6 轴, 勾选有效轴)"));
-    auto* fRobot = new QFormLayout(gRobot);
+    auto* gRobot = makeCard(tr("机械臂 (3-6 轴, 勾选有效轴)"));
+    auto* fRobot = new QFormLayout;
+    cardBody(gRobot)->addLayout(fRobot);
     auto* axesW = new QWidget;
     auto* axesL = new QHBoxLayout(axesW);
     axesL->setContentsMargins(0, 0, 0, 0);
@@ -64,8 +83,9 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     fRobot->addRow(tr("有效轴:"), axesW);
 
     // --- 少轴/平面标定 ---
-    auto* gPlanar = new QGroupBox(tr("少轴 / 平面标定 (4 轴 SCARA 等)"));
-    auto* fPlanar = new QFormLayout(gPlanar);
+    auto* gPlanar = makeCard(tr("少轴 / 平面标定 (4 轴 SCARA 等)"));
+    auto* fPlanar = new QFormLayout;
+    cardBody(gPlanar)->addLayout(fPlanar);
     m_lockRotChk = new ElaCheckBox(tr("锁定相机安装旋转, 只解平移"));
     m_lockRotChk->setToolTip(tr("机械臂旋转轴单一(如 4 轴只有 Rz)时手眼旋转不可观，全 6 自由度求解会给出无意义结果。\n"
                                 "勾选后按下面填写的安装旋转固定, 只解平移(沿旋转轴的分量仍不可观, 用先验值)。"));
@@ -92,8 +112,9 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
         priorL->addWidget(m_mountPrior[i]);
     }
     fPlanar->addRow(tr("不可观平移先验:"), priorW);
-    auto* planHint = new QLabel(tr("提示: 4 轴 SCARA 绕 Z 旋转时, 相机相对法兰的高度(Z)不可观, 需按机械设计填入先验; 平面内 XY 可解。"));
-    planHint->setWordWrap(true);
+    auto* planHint = new ElaText(tr("提示: 4 轴 SCARA 绕 Z 旋转时, 相机相对法兰的高度(Z)不可观, 需按机械设计填入先验; 平面内 XY 可解。"));
+    planHint->setIsWrapAnywhere(true);
+    planHint->setTextStyle(ElaTextType::Caption);
     fPlanar->addRow(planHint);
     connect(m_lockRotChk, &ElaCheckBox::toggled, this, [this](bool on) {
         for (int i = 0; i < 3; ++i) {
@@ -107,8 +128,9 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     }
 
     // --- 位姿格式 ---
-    auto* gPose = new QGroupBox(tr("机器人位姿格式"));
-    auto* fPose = new QFormLayout(gPose);
+    auto* gPose = makeCard(tr("机器人位姿格式"));
+    auto* fPose = new QFormLayout;
+    cardBody(gPose)->addLayout(fPose);
     m_poseType = new ElaComboBox;
     m_poseType->addItem(tr("欧拉角 RPY (deg)"));
     m_poseType->addItem(tr("欧拉角 RPY (rad)"));
