@@ -82,6 +82,12 @@
       <Outputs>$(IntDir)moc\moc_%(Filename).cpp</Outputs>
       <LinkObjects>false</LinkObjects>
     </CustomBuild>
+    <!-- Ela 图标字体资源: 预编译 elawidgettools.dll 不含 qrc, 必须在应用侧编入 (:/include/Font/ElaAwesome.ttf) -->
+    <CustomBuild Include="resources.qrc">
+      <Command>$(QTDIR)\bin\rcc.exe %(FullPath) -o $(IntDir)qrc_resources.cpp</Command>
+      <Outputs>$(IntDir)qrc_resources.cpp</Outputs>
+      <LinkObjects>false</LinkObjects>
+    </CustomBuild>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp" />
@@ -92,6 +98,7 @@
     <ClCompile Include="RefinePage.cpp" />
     <ClCompile Include="ReportPage.cpp" />
     <ClCompile Include="ProjectIO.cpp" />
+    <ClCompile Include="$(IntDir)qrc_resources.cpp" />
     <ClCompile Include="$(IntDir)moc\moc_*.cpp" />
   </ItemGroup>
   <ItemGroup>
