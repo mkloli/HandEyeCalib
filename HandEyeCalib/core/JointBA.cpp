@@ -153,13 +153,19 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
     // 等价: A'_i = G_i^-1 G_{i+1} 与 B'_i = (G_i X B_i)^-1 (G_{i+1} X B_{i+1}) 满足 AX=XB
 
     // ---- 残差计算 ----
-    int nFeat = (int)imagePoints[0].size();
+    // 各站特征数可能不同(部分检测失败), 残差维数按各站实际数求和, 不能假设全等于 imagePoints[0].size()
+    auto nFeatOf = [&](int s) { return (int)imagePoints[s].size(); };
+    const int nFeatTotal = [&] {
+        int s = 0;
+        for (int i = 0; i < N; ++i) s += nFeatOf(i);
+        return s;
+    }();
     auto cost = [&](const BaParams& P, double* rmsOut = nullptr,
                     std::vector<double>* cauchyOut = nullptr) {
-        double s = 0, sw = 0;
+        double s = 0;
         int n = 0;
         for (int i = 0; i < N; ++i)
-            for (int j = 0; j < (int)imagePoints[i].size(); ++j) {
+            for (int j = 0; j < nFeatOf(i); ++j) {
                 const Eigen::Vector2d p = project(P, i, bpts(j));
                 const double dx = p[0] - imagePoints[i][j].x;
                 const double dy = p[1] - imagePoints[i][j].y;
@@ -167,7 +173,6 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
                 s += r2;
                 ++n;
                 if (cauchyOut) cauchyOut->push_back(std::sqrt(r2));
-                sw += 1;
             }
         if (rmsOut) *rmsOut = std::sqrt(s / std::max(1, n));
         return s;
@@ -185,7 +190,7 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
     // 手眼链约束用全连接对 N(N-1)/2 (与主流程一致, 相邻对浪费信息),
     // 另加每站机器人修正的正则残差 6*N (把修正量拉向 0, 尺度 0.5mm/0.05deg)
     const int nChain = N * (N - 1) / 2;
-    const int nResid = N * nFeat * 2 + nChain * 6 + 6 * N;
+    const int nResid = nFeatTotal * 2 + nChain * 6 + 6 * N;
     const double eps = 1e-7;
     double lambda = 1e-3;
     const double regTransMm = 0.5;   // 修正量 1σ 先验: 0.5mm(典型机器人重复定位)
@@ -283,12 +288,12 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
         Eigen::VectorXd r(nResid);
         fullResid(P, r, nullptr);
         // 权重: 重投影/链约束用 Cauchy 核; 末尾 6*N 的机器人修正正则不用核(先验即二次型)
-        const int regStart = N * nFeat * 2 + nChain * 6;
+        const int regStart = nFeatTotal * 2 + nChain * 6;
         Eigen::VectorXd w(nResid);
         for (int k = 0; k < nResid; ++k) {
             if (k >= regStart) { w(k) = 1.0; continue; }
             const double rn = std::abs(r(k));
-            const double cc = (k < N * nFeat * 2) ? c : 0.5; // 链约束用 0.5(deg/mm) 核
+            const double cc = (k < nFeatTotal * 2) ? c : 0.5; // 链约束用 0.5(deg/mm) 核
             w(k) = 1.0 / (1.0 + (rn * rn) / (cc * cc));
         }
         // 雅可比 (数值, 逐参数)
@@ -324,7 +329,7 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
             for (int k = 0; k < nResid; ++k) {
                 const double rn = std::abs(rx(k));
                 if (k >= regStart) { s += 0.5 * rn * rn; continue; }
-                const double cc = (k < N * nFeat * 2) ? c : 0.5;
+                const double cc = (k < nFeatTotal * 2) ? c : 0.5;
                 const double wk = 1.0 / (1.0 + (rn * rn) / (cc * cc));
                 s += 0.5 * wk * rn * rn;
             }

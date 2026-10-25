@@ -172,11 +172,12 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
         Eigen::Matrix<double, 6, 1> step = dx;
         const double ndx = step.norm();
         if (ndx > 0.5) step *= 0.5 / ndx;
-        Eigen::Vector3d tn2 = t + step.head<3>();
-        const double wn = step.tail<3>().norm();
+        // 雅可比列 0-2=旋转(dw), 3-5=平移(dt): 平移取 tail, 旋转取 head
+        Eigen::Vector3d tn2 = t + step.tail<3>();
+        const double wn = step.head<3>().norm();
         Eigen::Matrix3d Rn2 = R;
         if (wn > 1e-15)
-            Rn2 = Eigen::AngleAxisd(wn, step.tail<3>().normalized()).toRotationMatrix() * R;
+            Rn2 = Eigen::AngleAxisd(wn, step.head<3>().normalized()).toRotationMatrix() * R;
         // 候选代价评估, 仅接受下降
         Eigen::VectorXd rc(active.size() * 6);
         rc.setZero();
@@ -194,11 +195,11 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
             bool accepted = false;
             for (int h = 0; h < 8 && !accepted; ++h) {
                 step *= 0.5;
-                tn2 = t + step.head<3>();
-                const double wn3 = step.tail<3>().norm();
+                tn2 = t + step.tail<3>();
+                const double wn3 = step.head<3>().norm();
                 Rn2 = R;
                 if (wn3 > 1e-15)
-                    Rn2 = Eigen::AngleAxisd(wn3, step.tail<3>().normalized()).toRotationMatrix() * R;
+                    Rn2 = Eigen::AngleAxisd(wn3, step.head<3>().normalized()).toRotationMatrix() * R;
                 makeResidual(inc.A, inc.B, Rn2, tn2, active, rc);
                 costCand = 0;
                 for (int k = 0; k < (int)active.size(); ++k) {

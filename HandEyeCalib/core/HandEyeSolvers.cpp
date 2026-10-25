@@ -158,11 +158,12 @@ Eigen::Matrix4d solveHoraud(const std::vector<Eigen::Matrix4d>& A, const std::ve
             (J.transpose() * J).ldlt().solve(-J.transpose() * r);
         const double ndx = dx.norm();
         if (ndx > 0.5) dx *= 0.5 / ndx; // 阻尼限步长, 防发散
-        Eigen::Vector3d tn = t + dx.head<3>();
-        const double w = dx.tail<3>().norm();
+        // 雅可比列 0-2=旋转(dw), 3-5=平移(dt): 平移取 tail, 旋转取 head
+        Eigen::Vector3d tn = t + dx.tail<3>();
+        const double w = dx.head<3>().norm();
         Eigen::Matrix3d Rn = R;
         if (w > 1e-15)
-            Rn = Eigen::AngleAxisd(w, dx.tail<3>().normalized()).toRotationMatrix() * R;
+            Rn = Eigen::AngleAxisd(w, dx.head<3>().normalized()).toRotationMatrix() * R;
         X.topLeftCorner<3, 3>() = Rn;
         X.block<3, 1>(0, 3) = tn;
         if (dx.norm() < 1e-12) break;

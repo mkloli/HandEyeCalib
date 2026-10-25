@@ -56,6 +56,7 @@ std::vector<double> calibrateIntrinsics(const std::vector<std::vector<cv::Point2
     for (size_t i = 0; i < imagePoints.size(); ++i) {
         std::vector<cv::Point2f> proj;
         cv::projectPoints(objectPoints[i], rvecs[i], tvecs[i], intr.K, intr.dist, proj);
+        std::vector<cv::Point2f> adjusted;
         if (circleBoard && circleRadius > 0) {
             // 圆点板内参标定同样做质心->圆心一致化: 对每圆求偏心修正量并叠加
             cv::Mat R;
@@ -65,9 +66,8 @@ std::vector<double> calibrateIntrinsics(const std::vector<std::vector<cv::Point2
                 for (int cc = 0; cc < 3; ++cc) T(rr, cc) = R.at<double>(rr, cc);
                 T(rr, 3) = tvecs[i].at<double>(rr);
             }
-            std::vector<cv::Point2f> adjusted = imagePoints[i];
-            for (int iter = 0; iter < 3; ++iter) {
-                for (size_t j = 0; j < objectPoints[i].size(); ++j) {
+            adjusted = imagePoints[i];
+            for (int iter = 0; iter < 3; ++iter) {                for (size_t j = 0; j < objectPoints[i].size(); ++j) {
                     const cv::Point2f cen = projectCircleCentroid(objectPoints[i][j], circleRadius, T, intr);
                     // 圆心投影: 板系->cam系->像素
                     std::vector<cv::Point3f> ccam{ cv::Point3f(
@@ -92,8 +92,12 @@ std::vector<double> calibrateIntrinsics(const std::vector<std::vector<cv::Point2
             }
         }
         double s = 0;
+        // 圆点板: proj 来自修正后位姿, 应与修正后观测比较(口径一致);
+        // 棋盘格无修正, 与原始观测比较
+        const std::vector<cv::Point2f>& obsCmp =
+            (circleBoard && circleRadius > 0 && !adjusted.empty()) ? adjusted : imagePoints[i];
         for (size_t j = 0; j < proj.size(); ++j)
-            s += cv::norm(proj[j] - imagePoints[i][j]) * cv::norm(proj[j] - imagePoints[i][j]);
+            s += cv::norm(proj[j] - obsCmp[j]) * cv::norm(proj[j] - obsCmp[j]);
         perView.push_back(sqrt(s / proj.size()));
     }
     return perView;
