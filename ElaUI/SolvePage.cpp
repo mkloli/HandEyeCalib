@@ -1,4 +1,6 @@
 ﻿#define _USE_MATH_DEFINES
+#include <ElaPushButton.h>
+#include <ElaPlainTextEdit.h>
 #include "SolvePage.h"
 #include "ProjectData.h"
 #include <hccore/HandEyeSolvers.h>
@@ -10,8 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <QLabel>
-#include <QPushButton>
-#include <QPlainTextEdit>
+#include <ElaPushButton.h>
+#include <ElaPlainTextEdit.h>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -43,7 +45,7 @@ SolvePage::SolvePage(CalibProject& proj, QWidget* parent)
 {
     auto* root = new QVBoxLayout(this);
     auto* topRow = new QHBoxLayout;
-    m_solveBtn = new QPushButton(tr("求解手眼"));
+    m_solveBtn = new ElaPushButton(tr("求解手眼"));
     m_solveBtn->setObjectName("navNext");
     m_health = new QLabel(tr("未求解"));
     m_obs = new QLabel;
@@ -52,7 +54,7 @@ SolvePage::SolvePage(CalibProject& proj, QWidget* parent)
     root->addLayout(topRow);
     root->addWidget(m_obs);
 
-    m_matrix = new QPlainTextEdit;
+    m_matrix = new ElaPlainTextEdit;
     m_matrix->setReadOnly(true);
     m_matrix->setMaximumHeight(140);
     m_matrix->setPlaceholderText(tr("手眼矩阵 (求解后显示)"));
@@ -66,7 +68,7 @@ SolvePage::SolvePage(CalibProject& proj, QWidget* parent)
     root->addWidget(new QLabel(tr("逐对残差:")), 0);
     root->addWidget(m_resTable, 1);
 
-    connect(m_solveBtn, &QPushButton::clicked, this, &SolvePage::solve);
+    connect(m_solveBtn, &ElaPushButton::clicked, this, &SolvePage::solve);
 }
 
 void SolvePage::refresh()

@@ -1,4 +1,7 @@
 ﻿#define _USE_MATH_DEFINES
+#include <ElaPushButton.h>
+#include <ElaCheckBox.h>
+#include <ElaPlainTextEdit.h>
 #include "RefinePage.h"
 #include "ProjectData.h"
 #include <hccore/HandEyeRefiner.h>
@@ -6,15 +9,15 @@
 #include <hccore/BoardDetector.h>
 #include <hccore/PoseConvert.h>
 #include <cmath>
-#include <QPushButton>
+#include <ElaPushButton.h>
 #include <QLabel>
 #include <QTableWidget>
-#include <QPlainTextEdit>
+#include <ElaPlainTextEdit.h>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
-#include <QCheckBox>
+#include <ElaCheckBox.h>
 #include <QApplication>
 #include <vector>
 
@@ -38,7 +41,7 @@ RefinePage::RefinePage(CalibProject& proj, QWidget* parent)
 {
     auto* root = new QVBoxLayout(this);
     auto* top = new QHBoxLayout;
-    m_refineBtn = new QPushButton(tr("平差与粗差剔除"));
+    m_refineBtn = new ElaPushButton(tr("平差与粗差剔除"));
     m_refineBtn->setObjectName("navNext");
     m_summary = new QLabel(tr("未平差"));
     top->addWidget(m_refineBtn);
@@ -47,9 +50,9 @@ RefinePage::RefinePage(CalibProject& proj, QWidget* parent)
 
     // 可选: 联合光束法平差(手眼+内参+各站板位姿联合优化)
     auto* baRow = new QHBoxLayout;
-    m_baBtn = new QPushButton(tr("联合光束法平差(可选)"));
+    m_baBtn = new ElaPushButton(tr("联合光束法平差(可选)"));
     m_baBtn->setToolTip(tr("手眼 + 内参 + 各站板位姿联合优化重投影误差\n适用于内参可能不准或追求极限精度的场景\n(2D 模式; 3D 模式无内参环节, 收益小)"));
-    m_baIntrChk = new QCheckBox(tr("同时优化内参"));
+    m_baIntrChk = new ElaCheckBox(tr("同时优化内参"));
     m_baIntrChk->setChecked(true);
     m_baIntrChk->setToolTip(tr("站位 ≥10 时建议勾选; 站位少时内参病态, 自动强制关闭"));
     m_baSummary = new QLabel;
@@ -62,15 +65,15 @@ RefinePage::RefinePage(CalibProject& proj, QWidget* parent)
     m_resTable->setHorizontalHeaderLabels({ tr("增量对"), tr("旋转残差(deg)"), tr("平移残差(mm)"), tr("权重"), tr("状态") });
     m_resTable->horizontalHeader()->setStretchLastSection(true);
 
-    m_matrix = new QPlainTextEdit;
+    m_matrix = new ElaPlainTextEdit;
     m_matrix->setReadOnly(true);
     m_matrix->setMaximumHeight(130);
     m_matrix->setPlaceholderText(tr("平差后手眼矩阵"));
 
     root->addWidget(m_resTable, 1);
     root->addWidget(m_matrix);
-    connect(m_refineBtn, &QPushButton::clicked, this, &RefinePage::refine);
-    connect(m_baBtn, &QPushButton::clicked, this, &RefinePage::jointRefine);
+    connect(m_refineBtn, &ElaPushButton::clicked, this, &RefinePage::refine);
+    connect(m_baBtn, &ElaPushButton::clicked, this, &RefinePage::jointRefine);
 }
 
 void RefinePage::refresh()

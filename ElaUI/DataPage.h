@@ -1,13 +1,15 @@
-#pragma once
+﻿#pragma once
+#include <ElaPushButton.h>
+#include <ElaCheckBox.h>
 #include <QWidget>
 #include <QImage>
 #include <opencv2/core.hpp>
 
 class QListWidget;
 class QLabel;
-class QPushButton;
+class ElaPushButton;
 class QTableWidget;
-class QCheckBox;
+class ElaCheckBox;
 class ImageView;
 struct CalibProject;
 
@@ -32,8 +34,8 @@ private:
     CalibProject& m_proj;
     QListWidget* m_list = nullptr;
     ImageView* m_preview = nullptr;   // 可缩放平移的图像预览
-    QPushButton* m_detectBtn = nullptr;
-    QCheckBox* m_multiFrameChk = nullptr;
+    ElaPushButton* m_detectBtn = nullptr;
+    ElaCheckBox* m_multiFrameChk = nullptr;
     QTableWidget* m_poseTable = nullptr;
     QLabel* m_hint = nullptr;
 };

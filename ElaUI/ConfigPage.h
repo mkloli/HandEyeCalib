@@ -1,10 +1,14 @@
-#pragma once
+﻿#pragma once
+#include <ElaCheckBox.h>
+#include <ElaComboBox.h>
+#include <ElaDoubleSpinBox.h>
+#include <ElaSpinBox.h>
 #include <QWidget>
 
-class QComboBox;
-class QSpinBox;
-class QDoubleSpinBox;
-class QCheckBox;
+class ElaComboBox;
+class ElaSpinBox;
+class ElaDoubleSpinBox;
+class ElaCheckBox;
 class QLabel;
 struct CalibProject;
 
@@ -20,20 +24,20 @@ private:
     void onBoardTypeChanged();
 
     CalibProject& m_proj;
-    QComboBox* m_mode = nullptr;
-    QComboBox* m_camType = nullptr;
-    QComboBox* m_boardType = nullptr;
-    QSpinBox* m_cols = nullptr;
-    QSpinBox* m_rows = nullptr;
-    QDoubleSpinBox* m_spacing = nullptr;
-    QDoubleSpinBox* m_circleDia = nullptr;
-    QComboBox* m_poseType = nullptr;
-    QComboBox* m_rpyOrder = nullptr;
-    QComboBox* m_axisFrame = nullptr;
-    QComboBox* m_unit = nullptr;
-    QCheckBox* m_allPairsChk = nullptr;
-    QCheckBox* m_lockRotChk = nullptr;
-    QDoubleSpinBox* m_mountRpy[3] = { nullptr, nullptr, nullptr };
-    QDoubleSpinBox* m_mountPrior[3] = { nullptr, nullptr, nullptr };
-    std::vector<QCheckBox*> m_axes;
+    ElaComboBox* m_mode = nullptr;
+    ElaComboBox* m_camType = nullptr;
+    ElaComboBox* m_boardType = nullptr;
+    ElaSpinBox* m_cols = nullptr;
+    ElaSpinBox* m_rows = nullptr;
+    ElaDoubleSpinBox* m_spacing = nullptr;
+    ElaDoubleSpinBox* m_circleDia = nullptr;
+    ElaComboBox* m_poseType = nullptr;
+    ElaComboBox* m_rpyOrder = nullptr;
+    ElaComboBox* m_axisFrame = nullptr;
+    ElaComboBox* m_unit = nullptr;
+    ElaCheckBox* m_allPairsChk = nullptr;
+    ElaCheckBox* m_lockRotChk = nullptr;
+    ElaDoubleSpinBox* m_mountRpy[3] = { nullptr, nullptr, nullptr };
+    ElaDoubleSpinBox* m_mountPrior[3] = { nullptr, nullptr, nullptr };
+    std::vector<ElaCheckBox*> m_axes;
 };

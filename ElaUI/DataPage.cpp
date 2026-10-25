@@ -1,17 +1,19 @@
-﻿#include "DataPage.h"
+﻿#include <ElaPushButton.h>
+#include <ElaCheckBox.h>
+#include "DataPage.h"
 #include "ProjectData.h"
 #include <hccore/BoardDetector.h>
 #include <hccore/PoseLoader.h>
 #include <QListWidget>
 #include <QLabel>
-#include <QPushButton>
+#include <ElaPushButton.h>
 #include <QTableWidget>
 #include <QFileDialog>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QMessageBox>
 #include <QHeaderView>
-#include <QCheckBox>
+#include <ElaCheckBox.h>
 #include <QFileInfo>
 #include <QMenu>
 #include <QRegularExpression>
@@ -162,10 +164,10 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     auto* left = new QWidget;
     auto* leftL = new QVBoxLayout(left);
     auto* btnRow = new QHBoxLayout;
-    auto* btnImg = new QPushButton(tr("导入图片/点云"));
-    auto* btnPose = new QPushButton(tr("导入位姿CSV"));
-    m_detectBtn = new QPushButton(tr("全部检测"));
-    m_multiFrameChk = new QCheckBox(tr("同站多帧"));
+    auto* btnImg = new ElaPushButton(tr("导入图片/点云"));
+    auto* btnPose = new ElaPushButton(tr("导入位姿CSV"));
+    m_detectBtn = new ElaPushButton(tr("全部检测"));
+    m_multiFrameChk = new ElaCheckBox(tr("同站多帧"));
     m_multiFrameChk->setToolTip(tr("按文件名分组: S01_f1.png / S01_f2.png 视为同一站位, 检测后逐特征取均值\n"
                                    "支持后缀 _f1 / _frame1 (大小写不限); 特征噪声按 1/√N 降低"));
     btnRow->addWidget(btnImg);
@@ -204,9 +206,9 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
     root->addWidget(previewBox, 1);
     root->addWidget(m_poseTable, 0);
 
-    connect(btnImg, &QPushButton::clicked, this, &DataPage::importImages);
-    connect(btnPose, &QPushButton::clicked, this, &DataPage::importPoses);
-    connect(m_detectBtn, &QPushButton::clicked, this, &DataPage::detectAll);
+    connect(btnImg, &ElaPushButton::clicked, this, &DataPage::importImages);
+    connect(btnPose, &ElaPushButton::clicked, this, &DataPage::importPoses);
+    connect(m_detectBtn, &ElaPushButton::clicked, this, &DataPage::detectAll);
     connect(m_list, &QListWidget::currentRowChanged, this, &DataPage::currentStationChanged);
     // 右键菜单: 手动剔除/恢复站位(非破坏, excluded 只影响求解/平差)
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);

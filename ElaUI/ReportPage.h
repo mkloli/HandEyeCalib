@@ -1,8 +1,10 @@
-#pragma once
+﻿#pragma once
+#include <ElaPushButton.h>
+#include <ElaPlainTextEdit.h>
 #include <QWidget>
 
-class QPlainTextEdit;
-class QPushButton;
+class ElaPlainTextEdit;
+class ElaPushButton;
 struct CalibProject;
 
 // 第6步: 结果报告
@@ -20,5 +22,5 @@ private slots:
 
 private:
     CalibProject& m_proj;
-    QPlainTextEdit* m_text = nullptr;
+    ElaPlainTextEdit* m_text = nullptr;
 };

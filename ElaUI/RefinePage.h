@@ -1,11 +1,14 @@
-#pragma once
+﻿#pragma once
+#include <ElaPushButton.h>
+#include <ElaCheckBox.h>
+#include <ElaPlainTextEdit.h>
 #include <QWidget>
 
-class QPushButton;
+class ElaPushButton;
 class QLabel;
 class QTableWidget;
-class QPlainTextEdit;
-class QCheckBox;
+class ElaPlainTextEdit;
+class ElaCheckBox;
 struct CalibProject;
 
 // 第5步: 平差与粗差剔除 (+ 可选联合光束法平差)
@@ -22,11 +25,11 @@ private slots:
 
 private:
     CalibProject& m_proj;
-    QPushButton* m_refineBtn = nullptr;
-    QPushButton* m_baBtn = nullptr;
-    QCheckBox* m_baIntrChk = nullptr;
+    ElaPushButton* m_refineBtn = nullptr;
+    ElaPushButton* m_baBtn = nullptr;
+    ElaCheckBox* m_baIntrChk = nullptr;
     QLabel* m_summary = nullptr;
     QLabel* m_baSummary = nullptr;
     QTableWidget* m_resTable = nullptr;
-    QPlainTextEdit* m_matrix = nullptr;
+    ElaPlainTextEdit* m_matrix = nullptr;
 };

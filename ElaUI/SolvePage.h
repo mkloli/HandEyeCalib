@@ -1,9 +1,11 @@
-#pragma once
+﻿#pragma once
+#include <ElaPushButton.h>
+#include <ElaPlainTextEdit.h>
 #include <QWidget>
 
 class QLabel;
-class QPushButton;
-class QPlainTextEdit;
+class ElaPushButton;
+class ElaPlainTextEdit;
 class QTableWidget;
 struct CalibProject;
 
@@ -20,9 +22,9 @@ private slots:
 
 private:
     CalibProject& m_proj;
-    QPushButton* m_solveBtn = nullptr;
+    ElaPushButton* m_solveBtn = nullptr;
     QLabel* m_health = nullptr;
     QLabel* m_obs = nullptr;
-    QPlainTextEdit* m_matrix = nullptr;
+    ElaPlainTextEdit* m_matrix = nullptr;
     QTableWidget* m_resTable = nullptr;
 };

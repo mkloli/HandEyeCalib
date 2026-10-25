@@ -1,10 +1,12 @@
 ﻿#define _USE_MATH_DEFINES
+#include <ElaPushButton.h>
+#include <ElaPlainTextEdit.h>
 #include "ReportPage.h"
 #include "ProjectData.h"
 #include "ProjectIO.h"
 #include <hccore/PoseConvert.h>
-#include <QPlainTextEdit>
-#include <QPushButton>
+#include <ElaPlainTextEdit.h>
+#include <ElaPushButton.h>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFileDialog>
@@ -18,20 +20,20 @@ ReportPage::ReportPage(CalibProject& proj, QWidget* parent)
 {
     auto* root = new QVBoxLayout(this);
     auto* btns = new QHBoxLayout;
-    auto* bHtml = new QPushButton(tr("导出 HTML 报告"));
-    auto* bCsv = new QPushButton(tr("导出 CSV"));
-    auto* bCopy = new QPushButton(tr("复制矩阵"));
+    auto* bHtml = new ElaPushButton(tr("导出 HTML 报告"));
+    auto* bCsv = new ElaPushButton(tr("导出 CSV"));
+    auto* bCopy = new ElaPushButton(tr("复制矩阵"));
     btns->addWidget(bHtml);
     btns->addWidget(bCsv);
     btns->addWidget(bCopy);
     btns->addStretch();
     root->addLayout(btns);
-    m_text = new QPlainTextEdit;
+    m_text = new ElaPlainTextEdit;
     m_text->setReadOnly(true);
     root->addWidget(m_text, 1);
-    connect(bHtml, &QPushButton::clicked, this, &ReportPage::exportHtml);
-    connect(bCsv, &QPushButton::clicked, this, &ReportPage::exportCsv);
-    connect(bCopy, &QPushButton::clicked, this, &ReportPage::copyMatrix);
+    connect(bHtml, &ElaPushButton::clicked, this, &ReportPage::exportHtml);
+    connect(bCsv, &ElaPushButton::clicked, this, &ReportPage::exportCsv);
+    connect(bCopy, &ElaPushButton::clicked, this, &ReportPage::copyMatrix);
 }
 
 void ReportPage::refresh()
