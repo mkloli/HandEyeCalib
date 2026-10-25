@@ -25,11 +25,13 @@ static QWidget* makePlaceholder(const QString& title, const QString& desc)
     lay->setSpacing(24);
     auto* t = new QLabel(title);
     t->setAlignment(Qt::AlignCenter);
-    t->setStyleSheet("font-size:42px; font-weight:600;");
+    QFont ft = t->font(); ft.setPixelSize(42); ft.setBold(true); t->setFont(ft);
+    t->setMinimumHeight(64);
     auto* d = new QLabel(desc);
     d->setAlignment(Qt::AlignCenter);
     d->setWordWrap(true);
-    d->setStyleSheet("font-size:18px;");
+    QFont fd = d->font(); fd.setPixelSize(18); d->setFont(fd);
+    d->setMinimumHeight(56);
     lay->addStretch(2);
     lay->addWidget(t, 0, Qt::AlignCenter);
     lay->addWidget(d, 0, Qt::AlignCenter);
