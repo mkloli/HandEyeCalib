@@ -17,5 +17,7 @@ struct PoseLoadResult {
 
 // unitScale: 0.001=文件用mm, 1.0=文件用m
 HCCORE_API PoseLoadResult loadPoses(const std::string& filePath, const PoseFormat& fmt, double unitScale);
+// 宽字符路径重载: Windows 中文路径安全(std::string 按 UTF-8 传入会因 ANSI 代码页乱码打不开)
+HCCORE_API PoseLoadResult loadPoses(const std::wstring& filePath, const PoseFormat& fmt, double unitScale);
 
 } // namespace hc

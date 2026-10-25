@@ -1,14 +1,15 @@
 ﻿#include <hccore/PoseLoader.h>
 #include <fstream>
 #include <sstream>
+#include <codecvt>
 
 namespace hc {
 
-PoseLoadResult loadPoses(const std::string& filePath, const PoseFormat& fmt, double unitScale)
+namespace {
+// 解析核心: 从已打开的流读位姿
+PoseLoadResult loadPosesStream(std::istream& in, const PoseFormat& fmt, double unitScale)
 {
     PoseLoadResult res;
-    std::ifstream in(filePath);
-    if (!in) { res.error = "无法打开文件: " + filePath; return res; }
     std::string line;
     int lineNo = 0;
     while (std::getline(in, line)) {
@@ -39,6 +40,23 @@ PoseLoadResult loadPoses(const std::string& filePath, const PoseFormat& fmt, dou
     res.ok = !res.poses.empty();
     if (res.poses.empty()) res.error = "未解析到任何位姿";
     return res;
+}
+} // namespace
+
+PoseLoadResult loadPoses(const std::string& filePath, const PoseFormat& fmt, double unitScale)
+{
+    PoseLoadResult res;
+    std::ifstream in(filePath);
+    if (!in) { res.error = "无法打开文件: " + filePath; return res; }
+    return loadPosesStream(in, fmt, unitScale);
+}
+
+PoseLoadResult loadPoses(const std::wstring& filePath, const PoseFormat& fmt, double unitScale)
+{
+    PoseLoadResult res;
+    std::ifstream in(filePath); // MSVC ifstream 支持 wstring 路径, 中文安全
+    if (!in) { res.error = "无法打开文件(w)"; return res; }
+    return loadPosesStream(in, fmt, unitScale);
 }
 
 } // namespace hc

@@ -14,6 +14,7 @@
 #include <QHeaderView>
 #include <QMessageBox>
 #include <QStringList>
+#include <QFile>
 #include <opencv2/imgcodecs.hpp>
 #include <filesystem>
 
@@ -32,6 +33,16 @@ static Eigen::Matrix4d toEig(const cv::Matx44d& m)
         for (int c = 0; c < 4; ++c)
             e(r, c) = m(r, c);
     return e;
+}
+
+// 中文路径安全读图(QFile 字节 + imdecode; OpenCV imread 路径走 ANSI 代码页, 中文路径乱码)
+static cv::Mat hcReadImage(const QString& path, int flags = cv::IMREAD_COLOR)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    const QByteArray bytes = f.readAll();
+    return cv::imdecode(cv::Mat(1, bytes.size(), CV_8UC1, (void*)bytes.constData()), flags);
 }
 
 SolvePage::SolvePage(CalibProject& proj, QWidget* parent)
@@ -118,7 +129,7 @@ void SolvePage::solve()
                 cv::Mat img;
                 for (const auto& q : m_proj.stations) {
                     if (q.imagePath.isEmpty()) continue;
-                    img = cv::imread(q.imagePath.toStdString());
+                    img = hcReadImage(q.imagePath);
                     if (!img.empty()) break;
                 }
                 if (img.empty() || ips.size() < 5) {
@@ -154,7 +165,7 @@ void SolvePage::solve()
         } else {
             // 3D: 每站用自己的 organized 点云(不能复用上一站的采样器)
             hc::CloudSampler sampler;
-            if (!sampler.load(s.cloudPath.toStdString(), 0, 0)) {
+            if (!sampler.load(s.cloudPath.toStdWString(), 0, 0)) {
                 QMessageBox::warning(this, tr("失败"), tr("站位 %1 点云加载失败").arg((int)i + 1));
                 return;
             }

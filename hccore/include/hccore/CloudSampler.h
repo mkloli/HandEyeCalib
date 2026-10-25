@@ -12,6 +12,8 @@ class HCCORE_API CloudSampler
 public:
     // 加载 organized 点云 (rows x cols, CV_32FC3, 无效点=NaN), 支持 PLY/PCD
     bool load(const std::string& path, int expectRows, int expectCols);
+    // 宽字符路径重载: Windows 中文路径安全
+    bool load(const std::wstring& path, int expectRows, int expectCols);
 
     // 亚像素 3D 采样: 5x5 窗口局部平面拟合, 双线性初值投影到平面; 失败(NaN过多/拟合差)返回 false
     bool sample(double u, double v, cv::Point3f& out) const;

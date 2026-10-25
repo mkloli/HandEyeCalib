@@ -8,6 +8,7 @@
 #include <QMessageBox>
 #include <QHeaderView>
 #include <QFileInfo>
+#include <QFile>
 #include <QMenu>
 #include <QItemSelectionModel>
 #include <QRegularExpression>
@@ -22,6 +23,17 @@
 #include <filesystem>
 
 namespace fs = std::filesystem;
+
+// 中文路径安全读图: OpenCV imread 的路径走 ANSI 代码页, 中文路径(QString UTF-8)会乱码
+// -> 读原始字节 + imdecode, 绕过路径编码问题
+static cv::Mat imreadW(const QString& path, int flags = cv::IMREAD_COLOR)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    const QByteArray bytes = f.readAll();
+    return cv::imdecode(cv::Mat(1, bytes.size(), CV_8UC1, (void*)bytes.constData()), flags);
+}
 
 // 图像预览控件: 滚轮以光标为锚点缩放 / 左键拖拽平移 / 双击复位自适应
 // (放在本文件内, 避免为一个控件改 vcxproj; 无 Q_OBJECT, 不需要 moc)
@@ -327,7 +339,7 @@ void DataPage::importPoses()
         tr("位姿 (*.csv *.txt);;全部 (*.*)"));
     if (f.isEmpty()) return;
     const double unitScale = m_proj.cfg.lengthUnitMm ? 0.001 : 1.0;
-    auto res = hc::loadPoses(f.toStdString(), m_proj.cfg.poseFmt, unitScale);
+    auto res = hc::loadPoses(f.toStdWString(), m_proj.cfg.poseFmt, unitScale);
     if (!res.ok) {
         QMessageBox::warning(this, tr("位姿导入失败"), QString::fromStdString(res.error));
         return;
@@ -364,7 +376,7 @@ void DataPage::detectAll()
         // 逐帧检测
         std::vector<std::vector<cv::Point2f>> perFrame;
         for (const auto& f : allFrames) {
-            cv::Mat img = cv::imread(f.toStdString(), cv::IMREAD_GRAYSCALE);
+            cv::Mat img = imreadW(f, cv::IMREAD_GRAYSCALE);
             if (img.empty()) continue;
             std::vector<cv::Point2f> pts;
             if (hc::detectBoard(img, m_proj.cfg.board, pts) && !pts.empty())
@@ -421,7 +433,7 @@ void DataPage::currentStationChanged(const QModelIndex& cur)
                                                          : tr("点云: ") + st.cloudPath);
         return;
     }
-    cv::Mat img = cv::imread(st.imagePath.toStdString());
+    cv::Mat img = imreadW(st.imagePath);
     if (img.empty()) { m_preview->setPlaceholder(tr("无法读取图像")); return; }
     hc::drawBoard(img, st.features, st.detectOk);
     m_preview->setImage(cvToQImage(img));

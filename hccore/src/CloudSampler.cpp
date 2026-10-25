@@ -20,6 +20,11 @@ static Eigen::Matrix3d crossMat(const Eigen::Vector3d& v)
 
 static bool parsePointFile(const std::string& path, std::vector<float>& xyz, int& rows, int& cols);
 
+static bool parsePointFile(const std::string& path, std::vector<float>& xyz, int& rows, int& cols);
+static bool parsePointFileW(const std::wstring& path, std::vector<float>& xyz, int& rows, int& cols);
+
+static bool parsePointStream(std::istream& in, std::vector<float>& xyz, int& rows, int& cols);
+
 bool CloudSampler::load(const std::string& path, int expectRows, int expectCols)
 {
     std::vector<float> xyz;
@@ -32,10 +37,34 @@ bool CloudSampler::load(const std::string& path, int expectRows, int expectCols)
     return true;
 }
 
+bool CloudSampler::load(const std::wstring& path, int expectRows, int expectCols)
+{
+    std::vector<float> xyz;
+    int rows = 0, cols = 0;
+    if (!parsePointFileW(path, xyz, rows, cols))
+        return false;
+    if (expectRows > 0 && (rows != expectRows || cols != expectCols))
+        return false;
+    m_cloud = cv::Mat(rows, cols, CV_32FC3, xyz.data()).clone();
+    return true;
+}
+
 static bool parsePointFile(const std::string& path, std::vector<float>& xyz, int& rows, int& cols)
 {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
+    return parsePointStream(in, xyz, rows, cols);
+}
+
+static bool parsePointFileW(const std::wstring& path, std::vector<float>& xyz, int& rows, int& cols)
+{
+    std::ifstream in(path, std::ios::binary); // MSVC ifstream 支持 wstring 路径
+    if (!in) return false;
+    return parsePointStream(in, xyz, rows, cols);
+}
+
+static bool parsePointStream(std::istream& in, std::vector<float>& xyz, int& rows, int& cols)
+{
     std::string magic;
     in >> magic;
     if (magic == "ply") {
