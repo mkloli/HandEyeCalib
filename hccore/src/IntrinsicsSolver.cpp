@@ -79,17 +79,16 @@ std::vector<double> calibrateIntrinsics(const std::vector<std::vector<cv::Point2
                                       intr.K, intr.dist, cproj);
                     adjusted[j] = imagePoints[i][j] - (cen - cproj[0]);
                 }
-                std::vector<cv::Mat> rv2, tv2;
+                cv::Mat rv2, tv2;
                 cv::solvePnP(objectPoints[i], adjusted, intr.K, intr.dist, rv2, tv2);
-                if (rv2.empty() || rv2[0].total() < 3) break;
+                if (rv2.total() < 3) break;
                 cv::Mat R2;
-                cv::Rodrigues(rv2[0], R2);
+                cv::Rodrigues(rv2, R2);
                 for (int rr = 0; rr < 3; ++rr) {
                     for (int cc = 0; cc < 3; ++cc) T(rr, cc) = R2.at<double>(rr, cc);
-                    T(rr, 3) = tv2[0].at<double>(rr);
+                    T(rr, 3) = tv2.at<double>(rr);
                 }
-                cv::projectPoints(objectPoints[i], rv2[0], tv2[0], intr.K, intr.dist, proj);
-            }
+                cv::projectPoints(objectPoints[i], rv2, tv2, intr.K, intr.dist, proj);            }
         }
         double s = 0;
         // 圆点板: proj 来自修正后位姿, 应与修正后观测比较(口径一致);
@@ -101,6 +100,24 @@ std::vector<double> calibrateIntrinsics(const std::vector<std::vector<cv::Point2
         perView.push_back(sqrt(s / proj.size()));
     }
     return perView;
+}
+
+double calibrateDistortion(const std::vector<std::vector<cv::Point2f>>& imagePoints,
+                           const std::vector<std::vector<cv::Point3f>>& objectPoints,
+                           const cv::Size& imageSize, const cv::Mat& K, Intrinsics& intr)
+{
+    intr.imageSize = imageSize;
+    intr.K = K.clone();
+    intr.dist = cv::Mat::zeros(5, 1, CV_64F);
+    std::vector<cv::Mat> rvecs, tvecs;
+    const double rms = cv::calibrateCamera(objectPoints, imagePoints, imageSize, intr.K, intr.dist,
+                                           rvecs, tvecs,
+                                           cv::CALIB_USE_INTRINSIC_GUESS | cv::CALIB_FIX_FOCAL_LENGTH |
+                                           cv::CALIB_FIX_PRINCIPAL_POINT);
+    intr.K = K.clone();   // calibrateCamera 会回写, 这里强制保持用户给定值
+    intr.rms = rms;
+    intr.valid = true;
+    return rms;
 }
 
 bool correctCircleEccentricity(const std::vector<cv::Point2f>& obsCentroids,

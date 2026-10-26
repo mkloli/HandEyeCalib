@@ -4,6 +4,7 @@
 #include <opencv2/core.hpp>
 #include <Eigen/Dense>
 #include <vector>
+#include <string>
 
 namespace hc {
 
@@ -22,9 +23,12 @@ public:
     bool valid() const { return !m_cloud.empty(); }
     int rows() const { return m_cloud.rows; }
     int cols() const { return m_cloud.cols; }
+    // 最近一次 load 的失败原因(人可读, 含实际点数与期望宽高)
+    const std::string& lastError() const { return m_error; }
 
 private:
     cv::Mat m_cloud; // CV_32FC3
+    std::string m_error;
 };
 
 // Umeyama 刚体配准: src->dst 最小二乘 4x4; withScale=false

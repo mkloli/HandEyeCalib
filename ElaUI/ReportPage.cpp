@@ -9,6 +9,7 @@
 #include <QMessageBox>
 #include <QApplication>
 #include <QClipboard>
+#include <QShowEvent>
 #include <cmath>
 
 ReportPage::ReportPage(CalibProject& proj, QWidget* parent)
@@ -30,6 +31,12 @@ ReportPage::ReportPage(CalibProject& proj, QWidget* parent)
     connect(bHtml, &ElaPushButton::clicked, this, &ReportPage::exportHtml);
     connect(bCsv, &ElaPushButton::clicked, this, &ReportPage::exportCsv);
     connect(bCopy, &ElaPushButton::clicked, this, &ReportPage::copyMatrix);
+}
+
+void ReportPage::showEvent(QShowEvent* e)
+{
+    QWidget::showEvent(e);
+    refresh();
 }
 
 void ReportPage::refresh()

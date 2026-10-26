@@ -13,6 +13,7 @@
 #include <QItemSelectionModel>
 #include <QRegularExpression>
 #include <QMap>
+#include <QSet>
 #include <QPainter>
 #include <QWheelEvent>
 #include <QMouseEvent>
@@ -235,6 +236,48 @@ DataPage::DataPage(CalibProject& proj, QWidget* parent)
         QAction* actEx = menu.addAction(ex ? tr("恢复该站位(参与求解)")
                                            : tr("剔除该站位(不参与求解, 数据保留)"));
         menu.addSeparator();
+        QAction* actMerge = menu.addAction(tr("合并重复站(同名 png 与 ply 并成一个)"));
+        connect(actMerge, &QAction::triggered, this, [this]() {
+            auto stemOf = [](const QString& p) {
+                return QFileInfo(p).absolutePath() + "/" + QFileInfo(p).completeBaseName();
+            };
+            int merged = 0;
+            for (auto& img : m_proj.stations) {
+                if (!img.cloudPath.isEmpty() || img.imagePath.isEmpty()) continue;
+                const QString stem = stemOf(img.imagePath);
+                for (auto& cld : m_proj.stations) {
+                    if (cld.cloudPath.isEmpty() || &cld == &img) continue;
+                    if (stemOf(cld.cloudPath) != stem) continue;
+                    if (cld.imagePath.isEmpty()) cld.imagePath = img.imagePath;
+                    if (img.hasPose && !cld.hasPose) {
+                        cld.robotPose = img.robotPose;
+                        cld.hasPose = true;
+                        cld.poseRaw = img.poseRaw;
+                    }
+                    if (!img.features.empty() && cld.features.empty()) cld.features = img.features;
+                    if (img.detectOk) cld.detectOk = true;
+                    cld.hasImage = true;
+                    img.imagePath.clear();
+                    img.hasImage = false;
+                    ++merged;
+                    break;
+                }
+            }
+            if (!merged) {
+                QMessageBox::information(this, tr("合并重复站"), tr("没有找到同名的「图片站 + 点云站」组合"));
+                return;
+            }
+            m_proj.stations.erase(
+                std::remove_if(m_proj.stations.begin(), m_proj.stations.end(),
+                               [](const Station& s) {
+                                   return s.cloudPath.isEmpty() && s.imagePath.isEmpty();
+                               }),
+                m_proj.stations.end());
+            reload();
+            QMessageBox::information(this, tr("合并重复站"),
+                                     tr("已合并 %1 组重复站, 当前 %2 站").arg(merged).arg((int)m_proj.stations.size()));
+        });
+        menu.addSeparator();
         QAction* actDel = menu.addAction(tr("移除该站位(彻底删除, 误加的图用这个)"));
         connect(actEx, &QAction::triggered, this, [this, row, ex]() {
             m_proj.stations[row].excluded = !ex;
@@ -264,7 +307,18 @@ void DataPage::reload()
         else if (st.hasImage) label += st.features.empty() ? tr("[未检测] ") : tr("[失败] ");
         if (st.framesUsed > 1)
             label += tr("[%1帧 ±%2px] ").arg(st.framesUsed).arg(st.frameDevPx, 0, 'f', 2);
-        if (st.hasImage) label += fs::path(st.imagePath.toStdWString()).filename().string().c_str();
+        if (st.hasImage) {
+            // 3D 站点以点云为主体显示, 同名 RGB 图仅作注记(否则列表看起来像误导入 png)
+            if (!st.cloudPath.isEmpty()) {
+                label += fs::path(st.cloudPath.toStdWString()).filename().string().c_str();
+                if (!st.imagePath.isEmpty())
+                    label += QString(" (RGB %1)")
+                                 .arg(QString::fromStdString(
+                                     fs::path(st.imagePath.toStdWString()).filename().string()));
+            } else {
+                label += fs::path(st.imagePath.toStdWString()).filename().string().c_str();
+            }
+        }
         rows << label;
         int r = m_poseModel->rowCount();
         m_poseModel->insertRow(r);
@@ -277,7 +331,7 @@ void DataPage::reload()
             m_poseModel->setItem(r, c + 1, new QStandardItem(QString::number(vals[c], 'f', 4)));
     }
     m_listModel->setStringList(rows);
-    m_hint->setText(tr("建议 ≥10 站, 旋转覆盖 ≥30°; 当前 %1 站\n预览: 滚轮缩放 / 左键拖拽平移 / 双击复位")
+    m_hint->setText(tr("建议 ≥10 站, 旋转覆盖 ≥30°; 当前 %1 站\n预览: 滚轮缩放 / 左键拖拽平移 / 双击复位；特征点旁的 0~N 是检出顺序, 与标定板几何模型一一对应")
                       .arg((int)m_proj.stations.size()));
 }
 
@@ -300,11 +354,37 @@ void DataPage::importImages()
         QString(), tr("图像 (*.png *.bmp *.jpg *.jpeg *.tif);;点云 (*.ply *.pcd);;全部 (*.*)"));
     if (files.isEmpty()) return;
     const bool multiFrame = m_multiFrameChk && m_multiFrameChk->isChecked();
-    int added = 0;
+    int added = 0, skippedRgb = 0, updatedRgb = 0, mergedCloud = 0;
+    // 已被点云占用作 RGB 的图片(本次选择 + 已有工程), 避免同名 png 再建成一个站
+    QSet<QString> cloudStems;
+    for (const auto& f : files) {
+        if (f.endsWith(".ply", Qt::CaseInsensitive) || f.endsWith(".pcd", Qt::CaseInsensitive))
+            cloudStems.insert(QFileInfo(f).absolutePath() + "/" + QFileInfo(f).completeBaseName());
+    }
+    for (const auto& s : m_proj.stations)
+        if (!s.cloudPath.isEmpty())
+            cloudStems.insert(QFileInfo(s.cloudPath).absolutePath() + "/" +
+                              QFileInfo(s.cloudPath).completeBaseName());
     // 多帧模式: 按分组键归并到同一 Station
     QMap<QString, int> groupIndex;
     for (const auto& f : files) {
         const bool isCloud = f.endsWith(".ply", Qt::CaseInsensitive) || f.endsWith(".pcd", Qt::CaseInsensitive);
+        if (!isCloud) {
+            const QString stem = QFileInfo(f).absolutePath() + "/" + QFileInfo(f).completeBaseName();
+            if (cloudStems.contains(stem)) {
+                // 作为点云站的 RGB: 若已有站点缺 RGB 就补上, 否则跳过
+                bool filled = false;
+                for (auto& s : m_proj.stations) {
+                    if (s.cloudPath.isEmpty()) continue;
+                    if (QFileInfo(s.cloudPath).absolutePath() + "/" +
+                        QFileInfo(s.cloudPath).completeBaseName() != stem) continue;
+                    if (s.imagePath.isEmpty()) { s.imagePath = f; s.hasImage = true; filled = true; ++updatedRgb; }
+                    break;
+                }
+                if (!filled) ++skippedRgb;
+                continue;
+            }
+        }
         const QString key = multiFrame ? frameGroupKey(f) : f;
         if (multiFrame && groupIndex.contains(key)) {
             Station& st = m_proj.stations[groupIndex[key]];
@@ -315,8 +395,22 @@ void DataPage::importImages()
         }
         Station st;
         if (isCloud) {
+            // 同名图片若已先建成站点, 合并进去而不是再建一个(避免 png 站 + ply 站重复)
+            const QString stem = QFileInfo(f).absolutePath() + "/" + QFileInfo(f).completeBaseName();
+            bool merged = false;
+            for (auto& s : m_proj.stations) {
+                if (!s.cloudPath.isEmpty() || s.imagePath.isEmpty()) continue;
+                if (QFileInfo(s.imagePath).absolutePath() + "/" +
+                    QFileInfo(s.imagePath).completeBaseName() != stem) continue;
+                s.cloudPath = f;
+                s.hasImage = true;
+                merged = true;
+                ++mergedCloud;
+                break;
+            }
+            if (merged) continue;
             st.cloudPath = f;
-            // 3D 模式: 同名图片为对齐RGB
+            // 3D 模式: 同名图片为对齐 RGB
             QString img = f; img.chop(4);
             for (const char* ext : { ".png", ".bmp", ".jpg" }) {
                 if (fs::exists((img + ext).toStdWString())) { st.imagePath = img + ext; break; }
@@ -330,7 +424,7 @@ void DataPage::importImages()
         ++added;
     }
     reload();
-    if (added) {
+    if (added || updatedRgb || skippedRgb || mergedCloud) {
         int multi = 0, maxFrames = 0;
         for (const auto& s : m_proj.stations) {
             const int n = 1 + (int)s.frames.size();
@@ -338,6 +432,9 @@ void DataPage::importImages()
             maxFrames = std::max(maxFrames, n);
         }
         QString msg = tr("已添加 %1 个站位").arg(added);
+        if (updatedRgb) msg += tr("，%1 张图片补为点云的 RGB").arg(updatedRgb);
+        if (skippedRgb) msg += tr("，%1 张图片是同名点云的 RGB 图已跳过（不另建站位）").arg(skippedRgb);
+        if (mergedCloud) msg += tr("，%1 个点云并入了已存在的同名图片站").arg(mergedCloud);
         if (multiFrame && multi)
             msg += tr("（其中 %1 个站位含多帧，最多 %2 帧/站）").arg(multi).arg(maxFrames);
         QMessageBox::information(this, tr("导入"), msg);
@@ -454,6 +551,6 @@ void DataPage::currentStationChanged(const QModelIndex& cur)
     }
     cv::Mat img = imreadW(st.imagePath);
     if (img.empty()) { m_preview->setPlaceholder(tr("无法读取图像")); return; }
-    hc::drawBoard(img, st.features, st.detectOk);
+    hc::drawBoard(img, st.features, st.detectOk, true);   // true: 标出特征点序号
     m_preview->setImage(cvToQImage(img));
 }

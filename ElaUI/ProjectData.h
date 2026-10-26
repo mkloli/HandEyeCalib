@@ -22,6 +22,12 @@ struct AppConfig {
     double mountRpyDeg[3] = { 0.0, 0.0, 0.0 };   // 相机相对法兰安装旋转 RPY(deg, XYZ 静轴)
     double mountPriorTMm[3] = { 0.0, 0.0, 0.0 }; // 不可观平移分量先验(mm, 如安装高度)
     bool useAllPairs = true;   // 全连接增量对(精度更高)
+    bool autoRefine = true;    // 求解后自动鲁棒平差(关掉则第4步给纯闭式解)
+    // 手动内参(2D): 工业相机通常有 SDK 给的内参, 自标定会因视角单调给出假各向异性
+    bool useManualIntr = false;
+    double fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0;
+    bool cloudUnitMm = true;   // 3D 点云单位(mm; 内部统一转米)
+    double k1 = 0.0, k2 = 0.0, p1 = 0.0, p2 = 0.0;   // 畸变; 全 0 时若勾选手动内参则自动估
 };
 
 struct Station {

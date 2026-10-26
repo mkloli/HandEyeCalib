@@ -171,7 +171,44 @@ Eigen::Matrix4d solveHoraud(const std::vector<Eigen::Matrix4d>& A, const std::ve
     return X;
 }
 
+
 } // namespace
+
+StationErrorStat stationErrors(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X)
+{
+    StationErrorStat st;
+    const size_t n = in.target2cam.size();
+    if (n < 3 || in.gripper2base.size() != n) return st;
+    std::vector<cv::Matx44d> inv;
+    inv.reserve(n);
+    cv::Matx44d mean = cv::Matx44d::zeros();
+    for (size_t i = 0; i < n; ++i) {
+        // 眼在手上: base<-board = G * X * T; 眼在手外: flange<-board = G^-1 * X * T
+        const cv::Matx44d c = eyeInHand ? in.gripper2base[i] * X * in.target2cam[i]
+                                        : in.gripper2base[i].inv() * X * in.target2cam[i];
+        inv.push_back(c);
+        for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k) mean(r, k) += c(r, k);
+    }
+    for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k) mean(r, k) /= (double)n;
+    st.transMm.reserve(n); st.rotDeg.reserve(n);
+    double sumT = 0, sumR = 0;
+    for (const auto& c : inv) {
+        const double dt = std::sqrt(std::pow(c(0,3)-mean(0,3),2) + std::pow(c(1,3)-mean(1,3),2) +
+                                    std::pow(c(2,3)-mean(2,3),2)) * 1000.0;
+        const cv::Matx44d d = c.inv() * mean;
+        const double tr = d(0,0) + d(1,1) + d(2,2);
+        const double dr = std::acos(std::max(-1.0, std::min(1.0, (tr - 1) / 2))) * 180.0 / M_PI;
+        st.transMm.push_back(dt); st.rotDeg.push_back(dr);
+        sumT += dt; sumR += dr;
+        st.maxTransMm = std::max(st.maxTransMm, dt);
+        st.maxRotDeg = std::max(st.maxRotDeg, dr);
+    }
+    st.meanTransMm = sumT / (double)n;
+    st.meanRotDeg = sumR / (double)n;
+    st.ok = true;
+    return st;
+}
+
 
 HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand, bool allPairs)
 {

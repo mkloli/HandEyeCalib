@@ -120,7 +120,14 @@ void SolvePage::solve()
         cv::Matx44d T;
         if (m_proj.cfg.camType == CameraType::Cam2D) {
             if (!m_proj.intr.valid) {
-                // 未标内参: 先用所有有效站位标一次
+                // 未标内参: 手动内参优先, 否则用全部有效站位自标定
+                int imgW = 0, imgH = 0;
+                cv::Mat img;
+                for (const auto& q : m_proj.stations) {
+                    if (q.imagePath.isEmpty()) continue;
+                    img = hcReadImage(q.imagePath);
+                    if (!img.empty()) { imgW = img.cols; imgH = img.rows; break; }
+                }
                 std::vector<std::vector<cv::Point2f>> ips;
                 std::vector<std::vector<cv::Point3f>> ops;
                 for (const auto& q : m_proj.stations) {
@@ -128,21 +135,38 @@ void SolvePage::solve()
                     ips.push_back(q.features);
                     ops.push_back(hc::boardObjectPoints(m_proj.cfg.board, 0.001));
                 }
-                cv::Mat img;
-                for (const auto& q : m_proj.stations) {
-                    if (q.imagePath.isEmpty()) continue;
-                    img = hcReadImage(q.imagePath);
-                    if (!img.empty()) break;
+                if (m_proj.cfg.useManualIntr && m_proj.cfg.fx > 0 && m_proj.cfg.fy > 0) {
+                    m_proj.intr = hc::Intrinsics();
+                    m_proj.intr.K = (cv::Mat_<double>(3, 3) <<
+                                     m_proj.cfg.fx, 0, m_proj.cfg.cx,
+                                     0, m_proj.cfg.fy, m_proj.cfg.cy,
+                                     0, 0, 1);
+                    m_proj.intr.dist = (cv::Mat_<double>(5, 1) << m_proj.cfg.k1, m_proj.cfg.k2,
+                                        m_proj.cfg.p1, m_proj.cfg.p2, 0.0);
+                    m_proj.intr.imageSize = cv::Size(imgW, imgH);
+                    m_proj.intr.valid = true;
+                    const bool distZero = m_proj.cfg.k1 == 0 && m_proj.cfg.k2 == 0 &&
+                                          m_proj.cfg.p1 == 0 && m_proj.cfg.p2 == 0;
+                    if (distZero && ips.size() >= 5 && imgW > 0) {
+                        // 内参已知、畸变未知: 只估畸变(固定 K), 否则板位姿会带系统偏差
+                        const double rms = hc::calibrateDistortion(ips, ops, cv::Size(imgW, imgH),
+                                                                  m_proj.intr.K, m_proj.intr);
+                        m_health->setText(tr("手动内参 + 自动估畸变, rms=%1px").arg(rms, 0, 'f', 3));
+                    } else {
+                        m_health->setText(tr("使用手动内参"));
+                    }
+                } else {
+                    if (img.empty() || ips.size() < 5) {
+                        QMessageBox::warning(this, tr("内参缺失"),
+                                             tr("2D 模式需要先有内参(≥5 个有效站位自动标定, 或在配置页填手动内参)"));
+                        return;
+                    }
+                    auto per = hc::calibrateIntrinsics(ips, ops, img.size(), m_proj.intr,
+                                                       m_proj.cfg.board.type == hc::BoardType::Circles,
+                                                       circleR);
+                    double mean = 0; for (double e : per) mean += e;
+                    m_health->setText(tr("内参已自动标定, rms=%1px").arg(mean / per.size(), 0, 'f', 3));
                 }
-                if (img.empty() || ips.size() < 5) {
-                    QMessageBox::warning(this, tr("内参缺失"), tr("2D 模式需要先有内参(≥5 个有效站位自动标定)"));
-                    return;
-                }
-                auto per = hc::calibrateIntrinsics(ips, ops, img.size(), m_proj.intr,
-                                                   m_proj.cfg.board.type == hc::BoardType::Circles,
-                                                   circleR);
-                double mean = 0; for (double e : per) mean += e;
-                m_health->setText(tr("内参已自动标定, rms=%1px").arg(mean / per.size(), 0, 'f', 3));
             }
             const auto objPts = hc::boardObjectPoints(m_proj.cfg.board, 0.001);
             if (m_proj.cfg.board.type == hc::BoardType::Circles) {
@@ -166,26 +190,45 @@ void SolvePage::solve()
             const_cast<Station&>(s).T_cb = T;
         } else {
             // 3D: 每站用自己的 organized 点云(不能复用上一站的采样器)
+            // 宽高从同名 RGB 图拿(PLY 常不写 obj_info), 否则 organized 索引对不上像素
+            int cRows = 0, cCols = 0;
+            if (!s.imagePath.isEmpty()) {
+                cv::Mat im = hcReadImage(s.imagePath);
+                if (!im.empty()) { cRows = im.rows; cCols = im.cols; }
+            }
             hc::CloudSampler sampler;
-            if (!sampler.load(s.cloudPath.toStdWString(), 0, 0)) {
-                QMessageBox::warning(this, tr("失败"), tr("站位 %1 点云加载失败").arg((int)i + 1));
+            bool cloudOk = sampler.load(s.cloudPath.toStdWString(), cRows, cCols);
+            if (!cloudOk && (cRows <= 0 || cCols <= 0))
+                cloudOk = sampler.load(s.cloudPath.toStdWString(), 0, 0);   // 文件自带宽高时可以没有图
+            if (!cloudOk || sampler.rows() <= 1) {
+                QMessageBox::warning(this, tr("失败"),
+                                     tr("站位 %1 点云加载失败:\n%2\n\n"
+                                        "需要 organized 点云(点数 = 图像宽×高), 且该站点要有同名 RGB 图来确定宽高。")
+                                         .arg((int)i + 1)
+                                         .arg(sampler.lastError().empty()
+                                                  ? tr("点云不是 organized(被读成 1 行)")
+                                                  : QString::fromStdString(sampler.lastError())));
                 return;
             }
             std::vector<cv::Point3f> obs, model;
-            auto boardPts = hc::boardObjectPoints(m_proj.cfg.board, 0.001);
+            auto boardPts = hc::boardObjectPoints(m_proj.cfg.board, 0.001); // 米
+            const double cloudToM = m_proj.cfg.cloudUnitMm ? 0.001 : 1.0;
             for (size_t k = 0; k < s.features.size(); ++k) {
                 Eigen::Vector3d p;
                 if (!sampler.sample(s.features[k].x, s.features[k].y, p)) continue;
-                obs.push_back(cv::Point3f((float)p[0], (float)p[1], (float)p[2]));
+                obs.push_back(cv::Point3f((float)(p[0] * cloudToM), (float)(p[1] * cloudToM),
+                                          (float)(p[2] * cloudToM)));
                 model.push_back(boardPts[k]);
             }
             if (obs.size() < 6) {
-                QMessageBox::warning(this, tr("失败"), tr("站位 %1 有效3D特征不足").arg((int)i + 1));
+                QMessageBox::warning(this, tr("失败"),
+                                     tr("站位 %1 有效3D特征不足(%2/%3): 检测点落在点云空洞里, "
+                                        "或点云与图像未对齐(检查相机类型是否选 3D)")
+                                         .arg((int)i + 1).arg((int)obs.size()).arg((int)s.features.size()));
                 return;
             }
             // refineRigid 求的是 obs->model(cam->board), 初值也必须是同一方向
-            T = hc::refineRigid(obs, model, hc::umeyama(obs, model));
-            const_cast<Station&>(s).T_cb = T;
+            T = hc::refineRigid(obs, model, hc::umeyama(obs, model)).inv();            const_cast<Station&>(s).T_cb = T;
         }
         g2b.push_back(toCv(s.robotPose));
         t2c.push_back(T);
@@ -280,10 +323,11 @@ void SolvePage::solve()
         QMessageBox::warning(this, tr("求解失败"), QString::fromStdString(rep.error));
         return;
     }
-    // 第4步直接附带鲁棒平差(Cauchy 核): 一个坏站不再污染最终解与三解一致性指标;
-    // 结果与残差表都来自平差后的解(与第5步同一套残差定义, 第4/5步自洽)
+    // 第4步默认附带鲁棒平差(Cauchy 核): 一个坏站不再污染最终解与三解一致性指标;
+    // 结果与残差表都来自平差后的解(与第5步同一套残差定义, 第4/5步自洽)。
+    // 配置页可关掉「求解后自动鲁棒平差」, 此时第4步给纯闭式解, 第5步再平差。
     const auto rf = hc::refineHandEye(in, eyeInHand, rep.T, 0.0, m_proj.cfg.useAllPairs);
-    const bool refinedHere = rf.ok;
+    const bool refinedHere = rf.ok && m_proj.cfg.autoRefine;
     const cv::Matx44d& Tfinal = refinedHere ? rf.T : rep.T;
     const std::vector<double>& pairRot = refinedHere ? rf.rotDeg : rep.pairRotDeg;
     const std::vector<double>& pairTr = refinedHere ? rf.transMm : rep.pairTransMm;
@@ -297,14 +341,29 @@ void SolvePage::solve()
                          .arg(refinedHere ? rf.rmsRotDeg : rep.rmsRotDeg, 0, 'f', 4)
                          .arg(refinedHere ? rf.rmsTransMm : rep.rmsTransMm, 0, 'f', 3)
                          .arg(refinedHere ? tr("鲁棒") : QString());
-    // 不确定度(M4): 留一交叉验证经验 1σ(95% 区间 = ±2.795σ),
-    // 比 J^T J 解析式诚实(后者在全连接对相关残差下低估数百倍)
+    // 闭式解与平差解的差异: 平差只优化 AX=XB 自洽度, 会让 X 小幅移动(实测常见 0.1~0.6deg / 0.5~5mm)
+    if (rf.ok) {
+        cv::Matx44d d = rf.T.inv() * rep.T;
+        const double tr2 = d(0, 0) + d(1, 1) + d(2, 2);
+        health += tr(" | 平差改动: 旋转 %1deg, 平移 %2mm")
+                      .arg(std::acos(std::max(-1.0, std::min(1.0, (tr2 - 1) / 2))) * 180.0 / CV_PI, 0, 'f', 4)
+                      .arg(std::sqrt(d(0, 3) * d(0, 3) + d(1, 3) * d(1, 3) + d(2, 3) * d(2, 3)) * 1000.0, 0, 'f', 3);
+    }
+    // 不确定度(M4): 留一交叉验证经验 1σ(95% 区间 = ±2.795σ),    // 比 J^T J 解析式诚实(后者在全连接对相关残差下低估数百倍)
     if (refinedHere) {
         double looT = -1, looR = -1;
         hc::looEstimateSigma(in, eyeInHand, m_proj.cfg.useAllPairs, looT, looR);
         if (looT > 0 && looR > 0)
             health += tr("\n不确定度(LOO, 95%%): 旋转 ±%1deg, 平移 ±%2mm")
                           .arg(2.795 * looR, 0, 'f', 4).arg(2.795 * looT, 0, 'f', 3);
+    }
+    // 逐站误差(与原标定软件"数据误差"同口径): 见 hc::stationErrors
+    {
+        const auto se = stationErrors(in, eyeInHand, Tfinal);
+        if (se.ok)
+            health += tr("\n逐站误差(可与其它标定软件直接比): 平移 均值 %1mm 最大 %2mm, 旋转 均值 %3deg 最大 %4deg")
+                          .arg(se.meanTransMm, 0, 'f', 3).arg(se.maxTransMm, 0, 'f', 3)
+                          .arg(se.meanRotDeg, 0, 'f', 4).arg(se.maxRotDeg, 0, 'f', 4);
     }
 m_health->setText(health);
 

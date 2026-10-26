@@ -81,3 +81,17 @@ struct ObservabilityResult {
     std::string advice;
 };
 HCCORE_API ObservabilityResult checkObservability(const HandEyeInput& in);
+
+// 逐站误差(与原标定软件"数据误差"同口径): 眼在手上时 base->board = G_i*X*T_cb 应恒定,
+// 眼在手外时 flange->board = G_i^-1*X*T_cb 应恒定; 偏离均值的量就是每站误差
+// 注意: 与 solveHandEye 的逐对 AX=XB 残差口径不同(后者被力臂放大), 不要直接比
+struct StationErrorStat {
+    bool ok = false;
+    double meanTransMm = 0;
+    double maxTransMm = 0;
+    double meanRotDeg = 0;
+    double maxRotDeg = 0;
+    std::vector<double> transMm;
+    std::vector<double> rotDeg;
+};
+HCCORE_API StationErrorStat stationErrors(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X);

@@ -139,6 +139,21 @@ void RefinePage::jointRefine()
                               .arg(ba.dGrmsTransMm, 0, 'f', 3)
                               .arg(ba.dGmaxTransMm, 0, 'f', 3)
                               .arg(ba.dGmaxRotDeg, 0, 'f', 4));
+    // 逐站误差(BA 后用新 X 与工程里的板位姿算, 与原标定软件"数据误差"同口径)
+    {
+        HandEyeInput seIn;
+        for (const auto& s : m_proj.stations) {
+            if (!s.detectOk || !s.hasPose || s.excluded) continue;
+            seIn.gripper2base.push_back(toC(s.robotPose));
+            seIn.target2cam.push_back(s.T_cb);
+        }
+        const auto se = stationErrors(seIn, m_proj.cfg.mode == CalibMode::EyeInHand, toC(m_proj.handEye));
+        if (se.ok)
+            m_baSummary->setText(m_baSummary->text() +
+                tr("\n逐站误差(可与其它标定软件直接比): 平移 均值 %1mm 最大 %2mm, 旋转 均值 %3deg 最大 %4deg")
+                    .arg(se.meanTransMm, 0, 'f', 3).arg(se.maxTransMm, 0, 'f', 3)
+                    .arg(se.meanRotDeg, 0, 'f', 4).arg(se.maxRotDeg, 0, 'f', 4));
+    }
 // 刷新矩阵显示
     const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
     Eigen::Matrix4d T = m_proj.handEye;
@@ -210,6 +225,15 @@ void RefinePage::refine()
                            .arg(rep.rmsTransMm, 0, 'f', 3)
                            .arg(rep.nIter)
                            + (m_proj.cfg.lockRotation ? tr(" | 锁定旋转模式(平移残差)") : QString()));
+    // 逐站误差: 与原标定软件"数据误差"同口径, 平差后即可读
+    {
+        const auto se = stationErrors(in, eyeInHand, toC(m_proj.handEye));
+        if (se.ok)
+            m_summary->setText(m_summary->text() +
+                tr("\n逐站误差(可与其它标定软件直接比): 平移 均值 %1mm 最大 %2mm, 旋转 均值 %3deg 最大 %4deg")
+                    .arg(se.meanTransMm, 0, 'f', 3).arg(se.maxTransMm, 0, 'f', 3)
+                    .arg(se.meanRotDeg, 0, 'f', 4).arg(se.maxRotDeg, 0, 'f', 4));
+    }
     const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
     Eigen::Matrix4d T = m_proj.handEye;
     for (int r = 0; r < 3; ++r) T(r, 3) *= k;

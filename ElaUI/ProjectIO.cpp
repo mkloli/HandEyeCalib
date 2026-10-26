@@ -12,6 +12,26 @@
 
 namespace hc {
 
+// HTML/CSV 输出用的小写入器: 关键是把 const char* 当 UTF-8 处理。
+// QTextStream::operator<<(const char*) 按 Latin-1 解释, 源码里的中文字面量(UTF-8 字节)
+// 会被二次编码 → 导出的 html 全是乱码, 所以这里统一 fromUtf8 后按字节写。
+namespace {
+class Utf8Writer
+{
+public:
+    explicit Utf8Writer(QByteArray& buf) : m_buf(&buf) {}
+    Utf8Writer& operator<<(const char* s) { m_buf->append(QString::fromUtf8(s).toUtf8()); return *this; }
+    Utf8Writer& operator<<(const QString& s) { m_buf->append(s.toUtf8()); return *this; }
+    Utf8Writer& operator<<(int v) { m_buf->append(QByteArray::number(v)); return *this; }
+    Utf8Writer& operator<<(unsigned v) { m_buf->append(QByteArray::number(v)); return *this; }
+    Utf8Writer& operator<<(long long v) { m_buf->append(QByteArray::number(v)); return *this; }
+    Utf8Writer& operator<<(size_t v) { m_buf->append(QByteArray::number((qulonglong)v)); return *this; }
+    Utf8Writer& operator<<(double v) { m_buf->append(QByteArray::number(v, 'g', 10)); return *this; }
+private:
+    QByteArray* m_buf;
+};
+} // namespace
+
 static QJsonObject matToJson(const Eigen::Matrix4d& T)
 {
     QJsonArray a;
@@ -37,11 +57,14 @@ bool saveProject(const CalibProject& proj, const QString& path)
     root["version"] = 1;
     root["mode"] = proj.cfg.mode == CalibMode::EyeInHand ? "eih" : "eth";
     root["camType"] = proj.cfg.camType == CameraType::Cam2D ? "2d" : "3d";
+    root["cloudUnitMm"] = proj.cfg.cloudUnitMm;
     root["boardType"] = proj.cfg.board.type == hc::BoardType::Chessboard ? "chess" : "circle";
+    root["boardAsymmetric"] = proj.cfg.board.asymmetric;
     root["boardCols"] = proj.cfg.board.cols;
     root["boardRows"] = proj.cfg.board.rows;
     root["boardSpacing"] = proj.cfg.board.spacing;
     root["boardCircleDia"] = proj.cfg.board.circleDiameter;
+    root["boardRowRatio"] = proj.cfg.board.rowSpacingRatio;
     root["blobMinArea"] = proj.cfg.board.blobMinArea;
     root["blobMaxArea"] = proj.cfg.board.blobMaxArea;
     root["blobMinCircularity"] = proj.cfg.board.blobMinCircularity;
@@ -51,7 +74,19 @@ bool saveProject(const CalibProject& proj, const QString& path)
     root["rpyOrder"] = (int)proj.cfg.poseFmt.order;
     root["axisFrame"] = (int)proj.cfg.poseFmt.frame;
     root["quatWFirst"] = proj.cfg.poseFmt.quatWFirst;
+    root["useAllPairs"] = proj.cfg.useAllPairs;
+    root["autoRefine"] = proj.cfg.autoRefine;
+    root["lockRotation"] = proj.cfg.lockRotation;
     root["unitMm"] = proj.cfg.lengthUnitMm;
+    root["useManualIntr"] = proj.cfg.useManualIntr;
+    root["intrFx"] = proj.cfg.fx;
+    root["intrFy"] = proj.cfg.fy;
+    root["intrCx"] = proj.cfg.cx;
+    root["intrCy"] = proj.cfg.cy;
+    root["distK1"] = proj.cfg.k1;
+    root["distK2"] = proj.cfg.k2;
+    root["distP1"] = proj.cfg.p1;
+    root["distP2"] = proj.cfg.p2;
     QJsonArray axes;
     for (bool b : proj.cfg.activeAxes) axes.append(b);
     root["activeAxes"] = axes;
@@ -112,11 +147,14 @@ bool loadProject(CalibProject& proj, const QString& path, QString* err)
     proj = CalibProject{};
     proj.cfg.mode = root["mode"].toString() == "eih" ? CalibMode::EyeInHand : CalibMode::EyeToHand;
     proj.cfg.camType = root["camType"].toString() == "2d" ? CameraType::Cam2D : CameraType::Cam3D;
+    proj.cfg.cloudUnitMm = root["cloudUnitMm"].toBool(true);
     proj.cfg.board.type = root["boardType"].toString() == "chess" ? hc::BoardType::Chessboard : hc::BoardType::Circles;
+    proj.cfg.board.asymmetric = root["boardAsymmetric"].toBool(false);
     proj.cfg.board.cols = root["boardCols"].toInt(9);
     proj.cfg.board.rows = root["boardRows"].toInt(6);
     proj.cfg.board.spacing = root["boardSpacing"].toDouble(20);
     proj.cfg.board.circleDiameter = root["boardCircleDia"].toDouble(5);
+    proj.cfg.board.rowSpacingRatio = root["boardRowRatio"].toDouble(1.0);
     proj.cfg.board.blobMinArea = root["blobMinArea"].toDouble(50);
     proj.cfg.board.blobMaxArea = root["blobMaxArea"].toDouble(5000);
     proj.cfg.board.blobMinCircularity = root["blobMinCircularity"].toDouble(0.8);
@@ -126,7 +164,19 @@ bool loadProject(CalibProject& proj, const QString& path, QString* err)
     proj.cfg.poseFmt.order = (hc::EulerOrder)root["rpyOrder"].toInt(0);
     proj.cfg.poseFmt.frame = (hc::AxisFrame)root["axisFrame"].toInt(1);
     proj.cfg.poseFmt.quatWFirst = root["quatWFirst"].toBool(true);
+    proj.cfg.useAllPairs = root["useAllPairs"].toBool(true);
+    proj.cfg.autoRefine = root["autoRefine"].toBool(true);
+    proj.cfg.lockRotation = root["lockRotation"].toBool(false);
     proj.cfg.lengthUnitMm = root["unitMm"].toBool(true);
+    proj.cfg.useManualIntr = root["useManualIntr"].toBool(false);
+    proj.cfg.fx = root["intrFx"].toDouble(0);
+    proj.cfg.fy = root["intrFy"].toDouble(0);
+    proj.cfg.cx = root["intrCx"].toDouble(0);
+    proj.cfg.cy = root["intrCy"].toDouble(0);
+    proj.cfg.k1 = root["distK1"].toDouble(0);
+    proj.cfg.k2 = root["distK2"].toDouble(0);
+    proj.cfg.p1 = root["distP1"].toDouble(0);
+    proj.cfg.p2 = root["distP2"].toDouble(0);
     const QJsonArray axes = root["activeAxes"].toArray();
     for (int i = 0; i < 6 && i < axes.size(); ++i) proj.cfg.activeAxes[i] = axes[i].toBool(true);
     const QJsonArray K = root["intrK"].toArray();
@@ -175,8 +225,8 @@ bool exportReport(const CalibProject& proj, const QString& htmlPath)
 {
     QFile f(htmlPath);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
-    QTextStream ts(&f);
-    ts.setCodec("UTF-8");
+    QByteArray buf;
+    Utf8Writer ts(buf);
     const double k = proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
     const QString unit = proj.cfg.lengthUnitMm ? "mm" : "m";
     ts << "<!DOCTYPE html><html><head><meta charset='utf-8'><title>手眼标定报告</title>"
@@ -217,6 +267,7 @@ bool exportReport(const CalibProject& proj, const QString& htmlPath)
            << QString::number(s.reprojErr, 'f', 3) << "</td></tr>";
     }
     ts << "</table></body></html>";
+    f.write(buf);
     return true;
 }
 
@@ -224,8 +275,8 @@ bool exportCsv(const CalibProject& proj, const QString& csvPath)
 {
     QFile f(csvPath);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
-    QTextStream ts(&f);
-    ts.setCodec("UTF-8");
+    QByteArray buf;
+    Utf8Writer ts(buf);
     ts << "# HandEyeCalib Report\n";
     const double k = proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
     for (int r = 0; r < 4; ++r) {
@@ -240,6 +291,7 @@ bool exportCsv(const CalibProject& proj, const QString& csvPath)
            << (s.detectOk ? "OK" : "FAIL") << "," << QString::number(s.reprojErr, 'f', 4) << ","
            << s.poseRaw << "\n";
     }
+    f.write(buf);
     return true;
 }
 

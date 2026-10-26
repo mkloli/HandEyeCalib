@@ -20,6 +20,13 @@ HCCORE_API std::vector<double> calibrateIntrinsics(const std::vector<std::vector
                                         const cv::Size& imageSize, Intrinsics& intr,
                                         bool circleBoard = false, double circleRadius = 0.0);
 
+// 已知内参(通常来自相机 SDK)时只估畸变: K 固定, 只解放大率/畸变系数
+// 用于"内参已知但畸变未知"的工业相机: 20 个视角就能稳定估出 k1/k2/p1/p2。
+// 返回重投影 rms(px); intr.K 保持传入值, intr.dist 为估计结果
+HCCORE_API double calibrateDistortion(const std::vector<std::vector<cv::Point2f>>& imagePoints,
+                          const std::vector<std::vector<cv::Point3f>>& objectPoints,
+                          const cv::Size& imageSize, const cv::Mat& K, Intrinsics& intr);
+
 // PnP 求板位姿 cam->board (平移单位同 objectPoints)
 HCCORE_API bool solveBoardPose(const std::vector<cv::Point2f>& imgPts, const std::vector<cv::Point3f>& objPts,
                     const Intrinsics& intr, cv::Matx44d& T_cb);

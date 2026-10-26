@@ -74,6 +74,11 @@
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalDependencies>opencv_world344.lib;elawidgettools.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <!-- 发布目录同步: exe 与 hccore.dll 一起进 release/, 避免只换 exe 用了旧的 hccore.dll -->
+    <PostBuildEvent>
+      <Command>copy /Y "$(TargetPath)" "$(ProjectDir)release\ElaUI.exe" &gt;nul &amp; copy /Y "$(HCCORE_DIR)\x64\$(Configuration)\hccore.dll" "$(TargetDir)hccore.dll" &gt;nul &amp; copy /Y "$(HCCORE_DIR)\x64\$(Configuration)\hccore.dll" "$(ProjectDir)release\hccore.dll" &gt;nul &amp; exit /b 0</Command>
+      <Message>同步 ElaUI.exe 与 hccore.dll 到 release\</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <!-- Qt moc: 每个含 Q_OBJECT 的头文件 -->
   <ItemGroup>

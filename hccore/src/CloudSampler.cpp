@@ -31,6 +31,12 @@ bool CloudSampler::load(const std::string& path, int expectRows, int expectCols)
     int rows = 0, cols = 0;
     if (!parsePointFile(path, xyz, rows, cols))
         return false;
+    // 很多 PLY 不写 obj_info 宽高, 只有点数: 点数 == 期望行×列 时按 organized 还原
+    if (expectRows > 0 && expectCols > 0 && rows == 1 && cols == (int)(xyz.size() / 3) &&
+        (long long)expectRows * expectCols == (long long)xyz.size() / 3) {
+        rows = expectRows;
+        cols = expectCols;
+    }
     if (expectRows > 0 && (rows != expectRows || cols != expectCols))
         return false;
     m_cloud = cv::Mat(rows, cols, CV_32FC3, xyz.data()).clone();
@@ -41,10 +47,24 @@ bool CloudSampler::load(const std::wstring& path, int expectRows, int expectCols
 {
     std::vector<float> xyz;
     int rows = 0, cols = 0;
-    if (!parsePointFileW(path, xyz, rows, cols))
+    if (!parsePointFileW(path, xyz, rows, cols)) {
+        m_error = "点云解析失败(不是有效 PLY/PCD, 或缺少 x/y/z 属性)";
         return false;
-    if (expectRows > 0 && (rows != expectRows || cols != expectCols))
+    }
+    // 很多 PLY 不写 obj_info 宽高, 只有点数: 点数 == 期望行×列 时按 organized 还原
+    if (expectRows > 0 && expectCols > 0 && rows == 1 && cols == (int)(xyz.size() / 3) &&
+        (long long)expectRows * expectCols == (long long)xyz.size() / 3) {
+        rows = expectRows;
+        cols = expectCols;
+    }
+    if (expectRows > 0 && (rows != expectRows || cols != expectCols)) {
+        m_error = "点云 " + std::to_string(cols) + "x" + std::to_string(rows) + "(" +
+                  std::to_string(xyz.size() / 3) + " 点) 与图像 " + std::to_string(expectCols) + "x" +
+                  std::to_string(expectRows) + "(" + std::to_string((long long)expectRows * expectCols) +
+                  " 点) 不匹配";
         return false;
+    }
+    m_error.clear();
     m_cloud = cv::Mat(rows, cols, CV_32FC3, xyz.data()).clone();
     return true;
 }
@@ -180,21 +200,29 @@ bool CloudSampler::sample(double u, double v, cv::Point3f& out) const
         r = std::max(0, std::min(r, m_cloud.rows - 1));
         c = std::max(0, std::min(c, m_cloud.cols - 1));
         const cv::Vec3f& p = m_cloud.at<cv::Vec3f>(r, c);
-        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]))
+        // 结构光点云用 NaN 或 (0,0,0) 表示无效点, 两种都当空洞
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) ||
+            (p[0] == 0.f && p[1] == 0.f && p[2] == 0.f))
             return { std::numeric_limits<double>::quiet_NaN(), 0, 0 };
         return { p[0], p[1], p[2] };
     };
 
     // 5x5 窗口: 反距离加权插值 + 最小二乘平面投影(压深度量化噪声)
-    const int W = 2;
+    // 窗口内有效点不足时(标定板反光/边缘空洞)放大到 9x9 再试
+    int W = 2;
     std::vector<Eigen::Vector3d> pts;
-    pts.reserve(25);
-    for (int dr = -W; dr <= W; ++dr)
-        for (int dc = -W; dc <= W; ++dc) {
-            const auto p = atPix(r0 + dr, c0 + dc);
-            if (std::isfinite(p[0])) pts.push_back(p);
-        }
+    pts.reserve(81);
+    for (; W <= 4; W += 2) {
+        pts.clear();
+        for (int dr = -W; dr <= W; ++dr)
+            for (int dc = -W; dc <= W; ++dc) {
+                const auto p = atPix(r0 + dr, c0 + dc);
+                if (std::isfinite(p[0])) pts.push_back(p);
+            }
+        if ((int)pts.size() >= 6) break;
+    }
     if (pts.size() < 6) return false;
+    if (W > 2) W -= 2;   // 下面按实际生效的窗口做加权
 
     // 反距离加权 亚像素插值
     Eigen::Vector3d weighted = Eigen::Vector3d::Zero();

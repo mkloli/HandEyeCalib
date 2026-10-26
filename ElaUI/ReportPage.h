@@ -15,6 +15,10 @@ public:
     void refresh();
     void setSyncHook(std::function<void()> fn) { m_syncCfg = std::move(fn); }
 
+protected:
+    // 页面显示时自动刷新: 不依赖导航 nodeKey 匹配, 求解完点进来就能看到结果
+    void showEvent(QShowEvent* e) override;
+
 private slots:
     void exportHtml();
     void exportCsv();

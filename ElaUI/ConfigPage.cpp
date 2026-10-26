@@ -6,6 +6,7 @@
 #include <ElaSpinBox.h>
 #include <ElaText.h>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -25,8 +26,14 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     m_camType = new ElaComboBox;
     m_camType->addItem(tr("2D 面阵相机"));
     m_camType->addItem(tr("3D 结构光相机(点云-像素对齐)"));
+    m_cloudUnit = new ElaComboBox;
+    m_cloudUnit->addItem(tr("点云单位 mm"));
+    m_cloudUnit->addItem(tr("点云单位 m"));
+    m_cloudUnit->setToolTip(tr("3D 模式专用: 点云文件里 XYZ 的单位。\n"
+                               "结构光相机普遍是 mm; 选错会让手眼平移整体差 1000 倍。"));
     fMode->addRow(tr("手眼模式:"), m_mode);
     fMode->addRow(tr("相机类型:"), m_camType);
+    fMode->addRow(tr("点云单位:"), m_cloudUnit);
 
     // --- 标定板 ---
     auto* gBoard = new QGroupBox(tr("标定板"));
@@ -34,16 +41,24 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     m_boardType = new ElaComboBox;
     m_boardType->addItem(tr("棋盘格"));
     m_boardType->addItem(tr("对称圆点阵"));
+    m_boardType->addItem(tr("交错圆点阵 (非对称)"));
     m_cols = new ElaSpinBox;  m_cols->setRange(2, 40); m_cols->setValue(9);
     m_rows = new ElaSpinBox;  m_rows->setRange(2, 40); m_rows->setValue(6);
     m_spacing = new ElaDoubleSpinBox; m_spacing->setRange(0.1, 500); m_spacing->setValue(20); m_spacing->setSuffix(" mm");
     m_circleDia = new ElaDoubleSpinBox; m_circleDia->setRange(0.1, 100); m_circleDia->setValue(5); m_circleDia->setSuffix(" mm");
     m_circleDia->setEnabled(false);
+    m_rowRatio = new ElaDoubleSpinBox; m_rowRatio->setRange(0.05, 4.0); m_rowRatio->setDecimals(3);
+    m_rowRatio->setSingleStep(0.05); m_rowRatio->setValue(1.0);
+    m_rowRatio->setToolTip(tr("交错圆点板专用: 行距 / 行内间距。\n"
+                              "OpenCV 惯例为 1.0; 实测板(如连杆 cab)行距是行内间距的一半, 填 0.5。\n"
+                              "填错会让内参各向异性、手眼整体跑偏。"));
+    m_rowRatio->setEnabled(false);
     fBoard->addRow(tr("板型:"), m_boardType);
     fBoard->addRow(tr("每行特征数:"), m_cols);
     fBoard->addRow(tr("行数:"), m_rows);
     fBoard->addRow(tr("格边长/圆心距:"), m_spacing);
     fBoard->addRow(tr("圆直径(圆点板):"), m_circleDia);
+    fBoard->addRow(tr("交错行距比:"), m_rowRatio);
     connect(m_boardType, QOverload<int>::of(&ElaComboBox::currentIndexChanged), this, &ConfigPage::onBoardTypeChanged);
 
     // --- 机械臂 ---
@@ -132,9 +147,53 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     m_allPairsChk->setChecked(true);
     m_allPairsChk->setToolTip(tr("用全部站位组合 N(N-1)/2 对运动约束(默认), 相比仅用相邻对精度提升 15~20%%"));
     fPose->addRow(m_allPairsChk);
+    m_autoRefineChk = new ElaCheckBox(tr("求解后自动鲁棒平差 (Cauchy 核)"));
+    m_autoRefineChk->setChecked(true);
+    m_autoRefineChk->setToolTip(tr("勾选: 第4步直接给平差后的解(残差表与第5步同口径)。\n"
+                                   "不勾: 第4步给纯闭式解, 可对比两者差异, 再在第5步平差。\n"
+                                   "平差只优化 AX=XB 自洽度, 通常会让手眼平移移动 0.5~5mm。"));
+    fPose->addRow(m_autoRefineChk);
+
+    // --- 相机内参 (2D) ---
+    auto* gIntr = new QGroupBox(tr("相机内参 (2D, 可选手填)"));
+    auto* fIntr = new QFormLayout(gIntr);
+    m_useIntr = new ElaCheckBox(tr("使用给定内参 (不自动标定)"));
+    m_useIntr->setToolTip(tr("工业相机一般有 SDK 给的 fx/fy/cx/cy。\n"
+                             "只在小范围移动的 20 张图自标定会给出假各向异性(fy/fx 差几倍), 手眼会被带偏。\n"
+                             "畸变 4 项全填 0 时会用多视角自动估 k1/k2/p1/p2。"));
+    fIntr->addRow(m_useIntr);
+    auto* intrW = new QWidget;
+    auto* intrL = new QGridLayout(intrW);
+    intrL->setContentsMargins(0, 0, 0, 0);
+    const char* names[4] = { "fx", "fy", "cx", "cy" };
+    for (int i = 0; i < 4; ++i) {
+        m_intr[i] = new ElaDoubleSpinBox;
+        m_intr[i]->setRange(0, 200000);
+        m_intr[i]->setDecimals(4);
+        intrL->addWidget(new QLabel(names[i]), 0, i * 2);
+        intrL->addWidget(m_intr[i], 0, i * 2 + 1);
+    }
+    fIntr->addRow(tr("内参:"), intrW);
+    auto* distW = new QWidget;
+    auto* distL = new QGridLayout(distW);
+    distL->setContentsMargins(0, 0, 0, 0);
+    const char* dnames[4] = { "k1", "k2", "p1", "p2" };
+    for (int i = 0; i < 4; ++i) {
+        m_dist[i] = new ElaDoubleSpinBox;
+        m_dist[i]->setRange(-10, 10);
+        m_dist[i]->setDecimals(6);
+        distL->addWidget(new QLabel(dnames[i]), 0, i * 2);
+        distL->addWidget(m_dist[i], 0, i * 2 + 1);
+    }
+    fIntr->addRow(tr("畸变:"), distW);
+    for (int i = 0; i < 4; ++i) { m_intr[i]->setEnabled(false); m_dist[i]->setEnabled(false); }
+    connect(m_useIntr, &ElaCheckBox::toggled, this, [this](bool on) {
+        for (int i = 0; i < 4; ++i) { m_intr[i]->setEnabled(on); m_dist[i]->setEnabled(on); }
+    });
 
     root->addWidget(gMode);
     root->addWidget(gBoard);
+    root->addWidget(gIntr);
     root->addWidget(gRobot);
     root->addWidget(gPlanar);
     root->addWidget(gPose);
@@ -143,7 +202,9 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
 
 void ConfigPage::onBoardTypeChanged()
 {
-    m_circleDia->setEnabled(m_boardType->currentIndex() == 1);
+    const int idx = m_boardType->currentIndex();
+    m_circleDia->setEnabled(idx != 0);
+    if (m_rowRatio) m_rowRatio->setEnabled(idx == 2);
 }
 
 void ConfigPage::saveToProject()
@@ -151,11 +212,15 @@ void ConfigPage::saveToProject()
     auto& c = m_proj.cfg;
     c.mode = (CalibMode)m_mode->currentIndex();
     c.camType = (CameraType)m_camType->currentIndex();
-    c.board.type = (hc::BoardType)m_boardType->currentIndex();
+    c.cloudUnitMm = m_cloudUnit ? m_cloudUnit->currentIndex() == 0 : true;
+    const int boardIdx = m_boardType->currentIndex();
+    c.board.type = boardIdx == 0 ? hc::BoardType::Chessboard : hc::BoardType::Circles;
+    c.board.asymmetric = (boardIdx == 2);
     c.board.cols = m_cols->value();
     c.board.rows = m_rows->value();
     c.board.spacing = m_spacing->value();
     c.board.circleDiameter = m_circleDia->value();
+    if (m_rowRatio) c.board.rowSpacingRatio = m_rowRatio->value();
     for (int i = 0; i < 6; ++i) c.activeAxes[i] = m_axes[i]->isChecked();
     const int pt = m_poseType->currentIndex();
     if (pt <= 1) c.poseFmt.type = (hc::PoseFormat::Type)((int)hc::PoseFormat::Type::RpyDeg + pt);
@@ -170,6 +235,14 @@ void ConfigPage::saveToProject()
         c.mountPriorTMm[i] = m_mountPrior[i]->value();
     }
     c.useAllPairs = m_allPairsChk ? m_allPairsChk->isChecked() : true;
+    c.autoRefine = m_autoRefineChk ? m_autoRefineChk->isChecked() : true;
+    c.useManualIntr = m_useIntr && m_useIntr->isChecked();
+    if (m_useIntr) {
+        c.fx = m_intr[0]->value(); c.fy = m_intr[1]->value();
+        c.cx = m_intr[2]->value(); c.cy = m_intr[3]->value();
+        c.k1 = m_dist[0]->value(); c.k2 = m_dist[1]->value();
+        c.p1 = m_dist[2]->value(); c.p2 = m_dist[3]->value();
+    }
 }
 
 void ConfigPage::loadFromProject()
@@ -177,11 +250,13 @@ void ConfigPage::loadFromProject()
     const auto& c = m_proj.cfg;
     m_mode->setCurrentIndex((int)c.mode);
     m_camType->setCurrentIndex((int)c.camType);
-    m_boardType->setCurrentIndex((int)c.board.type);
+    if (m_cloudUnit) m_cloudUnit->setCurrentIndex(c.cloudUnitMm ? 0 : 1);
+    m_boardType->setCurrentIndex(c.board.type == hc::BoardType::Chessboard ? 0 : (c.board.asymmetric ? 2 : 1));
     m_cols->setValue(c.board.cols);
     m_rows->setValue(c.board.rows);
     m_spacing->setValue(c.board.spacing);
     m_circleDia->setValue(c.board.circleDiameter);
+    if (m_rowRatio) m_rowRatio->setValue(c.board.rowSpacingRatio > 0 ? c.board.rowSpacingRatio : 1.0);
     for (int i = 0; i < 6 && i < (int)m_axes.size(); ++i)
         m_axes[i]->setChecked(i < 6 ? c.activeAxes[i] : true);
     int pt;
@@ -196,6 +271,14 @@ void ConfigPage::loadFromProject()
     m_axisFrame->setCurrentIndex((int)c.poseFmt.frame);
     m_unit->setCurrentIndex(c.lengthUnitMm ? 0 : 1);
     m_lockRotChk->setChecked(c.lockRotation);
+    if (m_autoRefineChk) m_autoRefineChk->setChecked(c.autoRefine);
+    if (m_useIntr) {
+        m_useIntr->setChecked(c.useManualIntr);
+        m_intr[0]->setValue(c.fx); m_intr[1]->setValue(c.fy);
+        m_intr[2]->setValue(c.cx); m_intr[3]->setValue(c.cy);
+        m_dist[0]->setValue(c.k1); m_dist[1]->setValue(c.k2);
+        m_dist[2]->setValue(c.p1); m_dist[3]->setValue(c.p2);
+    }
     for (int i = 0; i < 3; ++i) {
         m_mountRpy[i]->setValue(c.mountRpyDeg[i]);
         m_mountPrior[i]->setValue(c.mountPriorTMm[i]);

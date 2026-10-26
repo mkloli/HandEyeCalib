@@ -48,3 +48,9 @@ Thumbs.db
 !ElaUI/release/*.exe
 !ElaUI/release/*.dll
 !ElaUI/release/**/*.dll
+
+# release 目录里只发 exe+dll, pdb/本地工程不进去
+ElaUI/release/*.pdb
+ElaUI/release/*.hec
+ElaUI/release/*.ilk
+*.vcxproj.user
