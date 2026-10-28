@@ -281,6 +281,48 @@ void SolvePage::solve()
 
     // 3. 求解
     const bool eyeInHand = (m_proj.cfg.mode == CalibMode::EyeInHand);
+    if (m_proj.cfg.singleAxis) {
+        // 单轴模式(桁架/4 轴): 只解绕轴角 + 3 平移; 安装旋转由纯平移站位解出。
+        // 单位: hccore 内部 m, 界面/工程 mm -> 先验 ×0.001, 结果 ×1000 显示。
+        Eigen::Vector3d axis(m_proj.cfg.axisDir[0], m_proj.cfg.axisDir[1], m_proj.cfg.axisDir[2]);
+        if (!(axis.norm() > 1e-9)) {
+            QMessageBox::warning(this, tr("求解失败"), tr("回转轴方向为零向量, 请在配置页填写轴方向。"));
+            return;
+        }
+        const Eigen::Vector3d priorT(m_proj.cfg.mountPriorTMm[0] * 0.001,
+                                     m_proj.cfg.mountPriorTMm[1] * 0.001,
+                                     m_proj.cfg.mountPriorTMm[2] * 0.001);
+        const auto sr = solveSingleAxis(in, eyeInHand, axis, priorT, m_proj.cfg.useAllPairs);
+        if (!sr.ok) {
+            QMessageBox::warning(this, tr("求解失败"), QString::fromStdString(sr.error));
+            return;
+        }
+        Eigen::Matrix4d T;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) T(r, c) = sr.T(r, c);
+        m_proj.handEye = T;
+        m_proj.solved = true;
+        // 逐站误差表与 6DOF 同口径(每站偏离均值), 便于横向对比两种解
+        m_resModel->setRowCount(0);
+        for (int i = 0; i < (int)sr.stationTransMm.size(); ++i) {
+            const int row = m_resModel->rowCount();
+            m_resModel->insertRow(row);
+            m_resModel->setItem(row, 0, new QStandardItem(QString::number(i + 1)));
+            m_resModel->setItem(row, 1, new QStandardItem(QString::number(sr.stationRotDeg[i], 'f', 4)));
+            m_resModel->setItem(row, 2, new QStandardItem(QString::number(sr.stationTransMm[i], 'f', 3)));
+        }
+        m_health->setText(tr("单轴模式: 绕轴角 %1° | 逐站 rms: 旋转 %2deg, 平移 %3mm | "
+                             "留一法不确定度: 旋转 %4deg, 平移 %5mm | 纯平移对 %6")
+                              .arg(sr.axisAngleDeg, 0, 'f', 4)
+                              .arg(sr.rmsRotDeg, 0, 'f', 4).arg(sr.rmsTransMm, 0, 'f', 3)
+                              .arg(sr.looRotDeg, 0, 'f', 4).arg(sr.looTransMm, 0, 'f', 3)
+                              .arg(sr.nTranslationPairs));
+        const double k = m_proj.cfg.lengthUnitMm ? 1000.0 : 1.0;
+        Eigen::Matrix4d Td = m_proj.handEye;
+        for (int r = 0; r < 3; ++r) Td(r, 3) *= k;
+        m_matrix->setPlainText(QString::fromStdString(hc::matrixToString(Td, 6)));
+        return;
+    }
     if (m_proj.cfg.lockRotation) {
         // 少轴/平面模式: 锁定安装旋转, 只解平移(不可观分量取先验)
         cv::Matx33d Rf;

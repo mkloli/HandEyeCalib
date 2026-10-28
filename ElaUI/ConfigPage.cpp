@@ -104,10 +104,35 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
         priorL->addWidget(m_mountPrior[i]);
     }
     fPlanar->addRow(tr("不可观平移先验:"), priorW);
-    auto* planHint = new ElaText(tr("提示: 4 轴 SCARA 绕 Z 旋转时, 相机相对法兰的高度(Z)不可观, 需按机械设计填入先验; 平面内 XY 可解。"));
+    auto* planHint = new ElaText(tr("提示: 4 轴 SCARA 绕 Z 旋转时, 相机安装高度的 Z 分量不可观(眼在手上时手眼矩阵就是 cam->末端), 需按机械设计填入先验; 平面内 XY 可解。"));
     planHint->setIsWrapAnywhere(true);
     planHint->setTextStyle(ElaTextType::Caption);
     fPlanar->addRow(planHint);
+    // 单轴标定: 桁架/4 轴这类只有一个回转自由度的机构(轴方向可配), 只解「绕轴角 + 3 平移」4 参数。
+    m_singleAxisChk = new ElaCheckBox(tr("单轴标定 (只解绕轴角 + 平移, 轴方向可配)"));
+    m_singleAxisChk->setToolTip(tr("机构只有一个回转自由度(桁架、4 轴 SCARA)时用这个, 而不是全 6 自由度。\n"
+                                   "安装旋转由纯平移站位的平移向量对应解出(需 >=3 站同角度的纯平移);\n"
+                                   "其余站位只精解 4 个参数: 绕轴角 + 3 个平移。\n"
+                                   "纯平移站不足 2 对时会直接报错, 不会给病态解。"));
+    fPlanar->addRow(m_singleAxisChk);
+    auto* axisW = new QWidget;
+    auto* axisL = new QHBoxLayout(axisW);
+    axisL->setContentsMargins(0, 0, 0, 0);
+    const QStringList axisLbl = { tr("X"), tr("Y"), tr("Z") };
+    for (int i = 0; i < 3; ++i) {
+        m_axisDir[i] = new ElaDoubleSpinBox;
+        m_axisDir[i]->setRange(-1.0, 1.0);
+        m_axisDir[i]->setDecimals(3);
+        m_axisDir[i]->setSingleStep(0.1);
+        m_axisDir[i]->setValue(i == 2 ? 1.0 : 0.0);
+        axisL->addWidget(new QLabel(axisLbl[i]));
+        axisL->addWidget(m_axisDir[i]);
+    }
+    fPlanar->addRow(tr("回转轴方向 (法兰系):"), axisW);
+    connect(m_singleAxisChk, &ElaCheckBox::toggled, this, [this](bool on) {
+        for (int i = 0; i < 3; ++i) m_axisDir[i]->setEnabled(on);
+    });
+    for (int i = 0; i < 3; ++i) m_axisDir[i]->setEnabled(false);
     connect(m_lockRotChk, &ElaCheckBox::toggled, this, [this](bool on) {
         for (int i = 0; i < 3; ++i) {
             m_mountRpy[i]->setEnabled(on);
@@ -230,9 +255,11 @@ void ConfigPage::saveToProject()
     c.poseFmt.frame = (hc::AxisFrame)m_axisFrame->currentIndex();
     c.lengthUnitMm = (m_unit->currentIndex() == 0);
     c.lockRotation = m_lockRotChk->isChecked();
+    c.singleAxis = m_singleAxisChk && m_singleAxisChk->isChecked();
     for (int i = 0; i < 3; ++i) {
         c.mountRpyDeg[i] = m_mountRpy[i]->value();
         c.mountPriorTMm[i] = m_mountPrior[i]->value();
+        if (m_axisDir[i]) c.axisDir[i] = m_axisDir[i]->value();
     }
     c.useAllPairs = m_allPairsChk ? m_allPairsChk->isChecked() : true;
     c.autoRefine = m_autoRefineChk ? m_autoRefineChk->isChecked() : true;
@@ -282,7 +309,9 @@ void ConfigPage::loadFromProject()
     for (int i = 0; i < 3; ++i) {
         m_mountRpy[i]->setValue(c.mountRpyDeg[i]);
         m_mountPrior[i]->setValue(c.mountPriorTMm[i]);
+        if (m_axisDir[i]) m_axisDir[i]->setValue(c.axisDir[i]);
     }
+    if (m_singleAxisChk) m_singleAxisChk->setChecked(c.singleAxis);
     if (m_allPairsChk) m_allPairsChk->setChecked(c.useAllPairs);
     onBoardTypeChanged();
 }

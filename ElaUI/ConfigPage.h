@@ -44,6 +44,8 @@ private:
     ElaCheckBox* m_allPairsChk = nullptr;
     ElaCheckBox* m_autoRefineChk = nullptr;
     ElaCheckBox* m_lockRotChk = nullptr;
+    ElaCheckBox* m_singleAxisChk = nullptr;                          // 单轴标定(轴可配)
+    ElaDoubleSpinBox* m_axisDir[3] = { nullptr, nullptr, nullptr };  // 回转轴方向
     ElaDoubleSpinBox* m_mountRpy[3] = { nullptr, nullptr, nullptr };
     ElaDoubleSpinBox* m_mountPrior[3] = { nullptr, nullptr, nullptr };
     std::vector<ElaCheckBox*> m_axes;

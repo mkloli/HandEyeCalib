@@ -19,8 +19,12 @@ struct AppConfig {
     std::vector<bool> activeAxes = { true, true, true, true, true, true }; // 3-6轴有效轴
     // 少轴/平面标定(4轴 SCARA 等旋转轴单一的机械臂): 锁定相机安装旋转, 只解平移
     bool lockRotation = false;
-    double mountRpyDeg[3] = { 0.0, 0.0, 0.0 };   // 相机相对法兰安装旋转 RPY(deg, XYZ 静轴)
+    double mountRpyDeg[3] = { 0.0, 0.0, 0.0 };   // 相机安装旋转 RPY(deg, XYZ 静轴; 眼在手上= cam->末端法兰)
     double mountPriorTMm[3] = { 0.0, 0.0, 0.0 }; // 不可观平移分量先验(mm, 如安装高度)
+    // 单轴标定(桁架/4 轴: 机构只有一个回转自由度): 只解「绕轴角 + 3 个平移」4 参数。
+    // 安装旋转由纯平移站位的平移向量对应解出; 纯平移站不足 2 对时必须报错, 不能退化成装角手填。
+    bool singleAxis = false;
+    double axisDir[3] = { 0.0, 0.0, 1.0 };       // 机构回转轴方向(法兰/基座系, 单位无关)
     bool useAllPairs = true;   // 全连接增量对(精度更高)
     bool autoRefine = true;    // 求解后自动鲁棒平差(关掉则第4步给纯闭式解)
     // 手动内参(2D): 工业相机通常有 SDK 给的内参, 自标定会因视角单调给出假各向异性

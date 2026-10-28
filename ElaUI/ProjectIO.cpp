@@ -77,6 +77,8 @@ bool saveProject(const CalibProject& proj, const QString& path)
     root["useAllPairs"] = proj.cfg.useAllPairs;
     root["autoRefine"] = proj.cfg.autoRefine;
     root["lockRotation"] = proj.cfg.lockRotation;
+    root["singleAxis"] = proj.cfg.singleAxis;
+    for (int i = 0; i < 3; ++i) root[QString("axisDir%1").arg(i)] = proj.cfg.axisDir[i];
     root["unitMm"] = proj.cfg.lengthUnitMm;
     root["useManualIntr"] = proj.cfg.useManualIntr;
     root["intrFx"] = proj.cfg.fx;
@@ -167,6 +169,13 @@ bool loadProject(CalibProject& proj, const QString& path, QString* err)
     proj.cfg.useAllPairs = root["useAllPairs"].toBool(true);
     proj.cfg.autoRefine = root["autoRefine"].toBool(true);
     proj.cfg.lockRotation = root["lockRotation"].toBool(false);
+    proj.cfg.singleAxis = root["singleAxis"].toBool(false);   // 旧工程无此键 -> 关(6DOF 行为不变)
+    {
+        const double def[3] = { 0.0, 0.0, 1.0 };
+        for (int i = 0; i < 3; ++i)
+            proj.cfg.axisDir[i] = root.contains(QString("axisDir%1").arg(i))
+                ? root[QString("axisDir%1").arg(i)].toDouble(def[i]) : def[i];
+    }
     proj.cfg.lengthUnitMm = root["unitMm"].toBool(true);
     proj.cfg.useManualIntr = root["useManualIntr"].toBool(false);
     proj.cfg.fx = root["intrFx"].toDouble(0);

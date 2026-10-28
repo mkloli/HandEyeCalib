@@ -456,3 +456,262 @@ ObservabilityResult checkObservability(const HandEyeInput& in){
     }
     return obs;
 }
+
+namespace {
+
+// SO(3) 对数映射：旋转矩阵 -> 旋转向量(rad)
+Eigen::Vector3d so3Log(const Eigen::Matrix3d& R)
+{
+    const Eigen::AngleAxisd aa(R);
+    return aa.axis() * aa.angle();
+}
+
+double rotAngleRad(const Eigen::Matrix3d& R)
+{
+    return std::acos(std::min(1.0, std::max(-1.0, (R.trace() - 1.0) / 2.0)));
+}
+
+// 一组旋转的均值（逐元素平均后投影回 SO(3)）
+Eigen::Matrix3d averageRotation(const std::vector<Eigen::Matrix4d>& Ts)
+{
+    Eigen::Matrix3d sum = Eigen::Matrix3d::Zero();
+    for (const auto& T : Ts) sum += T.topLeftCorner<3, 3>();
+    Eigen::JacobiSVD<Eigen::Matrix3d> svd(sum, Eigen::ComputeFullU | Eigen::ComputeFullV);
+    Eigen::Matrix3d R = svd.matrixU() * svd.matrixV().transpose();
+    if (R.determinant() < 0) {
+        Eigen::Matrix3d U = svd.matrixU();
+        U.col(2) *= -1;
+        R = U * svd.matrixV().transpose();
+    }
+    return R;
+}
+
+// R 绕 axis 的安装角（带符号，rad）：取一条垂直于 axis 的参考向量看它被转到哪
+double twistAboutAxis(const Eigen::Matrix3d& R, const Eigen::Vector3d& axis)
+{
+    Eigen::Vector3d e = (std::abs(axis.x()) < 0.9) ? Eigen::Vector3d::UnitX() : Eigen::Vector3d::UnitY();
+    const Eigen::Vector3d v = axis.cross(e).normalized();
+    const Eigen::Vector3d rv = R * v;
+    return std::atan2(v.cross(rv).dot(axis), v.dot(rv));
+}
+
+} // namespace
+
+SingleAxisReport solveSingleAxis(const HandEyeInput& in, bool eyeInHand,
+                                 const Eigen::Vector3d& axis, const Eigen::Vector3d& priorT,
+                                 bool allPairs)
+{
+    SingleAxisReport rep;
+    const int N = (int)in.gripper2base.size();
+    if (N < 3 || (int)in.target2cam.size() != N) {
+        rep.error = "站位不足(至少 3 组位姿对)";
+        return rep;
+    }
+    Eigen::Vector3d a = axis;
+    if (!(a.norm() > 1e-9)) {
+        rep.error = "回转轴方向为零向量";
+        return rep;
+    }
+    a.normalize();
+
+    // 眼在手外: 机器人位姿取逆后与眼在手上同构
+    std::vector<Eigen::Matrix4d> G(N), C(N);
+    for (int i = 0; i < N; ++i) {
+        G[i] = toEigen(in.gripper2base[i]);
+        if (!eyeInHand) G[i] = G[i].inverse().eval();
+        C[i] = toEigen(in.target2cam[i]);
+    }
+
+    struct SolveOut {
+        bool ok = false;
+        std::string error;
+        Eigen::Matrix4d X = Eigen::Matrix4d::Identity();
+        int nTransPairs = 0;
+    };
+
+    // 站位子集 -> 解 X。留一法 (LOO) 复用同一流程，保证口径一致。
+    auto solveFrom = [&](const std::vector<int>& idx) -> SolveOut {
+        SolveOut out;
+        const size_t n = idx.size();
+        if (n < 3) {
+            out.error = "站位不足(至少 3 站)";
+            return out;
+        }
+        // AX=XB 的运动对: A_i = G_i^-1 G_j, B_i = C_i C_j^-1
+        std::vector<std::pair<size_t, size_t>> pr;
+        if (allPairs) {
+            for (size_t i = 0; i < n; ++i)
+                for (size_t j = i + 1; j < n; ++j) pr.emplace_back(i, j);
+        } else {
+            for (size_t i = 0; i + 1 < n; ++i) pr.emplace_back(i, i + 1);
+        }
+
+        // ① 纯平移对：R_A ≈ I 时 (R_A - I)t_X = R_X t_B - t_A 退化为 R_X t_B = t_A，
+        //    平移向量对应即可解出完整安装旋转（这是单轴机构唯一可观测 R 的来源）。
+        std::vector<Eigen::Vector3d> tB, tA;
+        const double kTransAngleRad = 0.02 * M_PI / 180.0;
+        const double kCamAngleRad = 1.0 * M_PI / 180.0;
+        for (const auto& p : pr) {
+            const Eigen::Matrix4d A = G[idx[p.first]].inverse() * G[idx[p.second]];
+            const Eigen::Matrix4d B = C[idx[p.first]] * C[idx[p.second]].inverse();
+            if (rotAngleRad(A.topLeftCorner<3, 3>()) > kTransAngleRad) continue;
+            if (rotAngleRad(B.topLeftCorner<3, 3>()) > kCamAngleRad) continue;
+            tB.push_back(B.block<3, 1>(0, 3));
+            tA.push_back(A.block<3, 1>(0, 3));
+        }
+        out.nTransPairs = (int)tB.size();
+        if (tB.size() < 2) {
+            out.error = "纯平移站位不足(至少 2 对，建议 >=3 站同角度纯平移)；单轴标定的安装旋转只能由纯平移解出";
+            return out;
+        }
+        // 共线检查：平移方向若近似一条线，旋转就成了二义解
+        Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
+        for (const auto& v : tB) cov += v * v.transpose();
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(cov);
+        const Eigen::Vector3d sv = eig.eigenvalues();   // 升序
+        if (!(sv[1] > 1e-2 * std::max(sv[2], 1e-12))) {
+            out.error = "纯平移向量近似共线，安装旋转不可观(请增加不同方向的平移站)";
+            return out;
+        }
+
+        // Wahba/Kabsch: 求 R 使 R·t_B ≈ t_A
+        Eigen::Matrix3d H = Eigen::Matrix3d::Zero();
+        for (size_t k = 0; k < tB.size(); ++k) H += tB[k] * tA[k].transpose();
+        Eigen::JacobiSVD<Eigen::Matrix3d> hsvd(H, Eigen::ComputeFullU | Eigen::ComputeFullV);
+        Eigen::Matrix3d R0 = hsvd.matrixV() * hsvd.matrixU().transpose();
+        if (R0.determinant() < 0) {
+            Eigen::Matrix3d V = hsvd.matrixV();
+            V.col(2) *= -1;
+            R0 = V * hsvd.matrixU().transpose();
+        }
+
+        // ② 全站位精解，只 4 个参数：p[0] = 绕 a 的角(rad)，p[1..3] = 相机->法兰平移(m)。
+        //    R(θ) = Rot(a,θ)·R0 正是「单轴旋转时 R 绕 a 不可观」的补正方向（Rot(a,θ)·R0 ≡ R0·Rot(R0⁻¹a,θ)）。
+        const double wRot = 0.5;   // m/rad：把角度残差折算到与平移同量级，避免被平移压制
+        const int rows = (int)(n - 1) * 6;
+        auto makeX = [&](const Eigen::Vector4d& p) {
+            Eigen::Matrix4d X = Eigen::Matrix4d::Identity();
+            X.topLeftCorner<3, 3>() = Eigen::AngleAxisd(p[0], a).toRotationMatrix() * R0;
+            X.block<3, 1>(0, 3) = p.segment<3>(1);
+            return X;
+        };
+        auto residual = [&](const Eigen::Matrix4d& X, Eigen::VectorXd& r) {
+            std::vector<Eigen::Matrix4d> Ts(n);
+            for (size_t k = 0; k < n; ++k) Ts[k] = G[idx[k]] * X * C[idx[k]];
+            const Eigen::Matrix4d inv0 = Ts[0].inverse();
+            for (size_t k = 1; k < n; ++k) {
+                const Eigen::Matrix4d D = inv0 * Ts[k];
+                r.segment<3>((int)(k - 1) * 6) = so3Log(D.topLeftCorner<3, 3>()) * wRot;
+                r.segment<3>((int)(k - 1) * 6 + 3) = D.block<3, 1>(0, 3);
+            }
+        };
+
+        Eigen::Vector4d p = Eigen::Vector4d::Zero();
+        p.segment<3>(1) = priorT;
+        Eigen::VectorXd r(rows), r2(rows);
+        residual(makeX(p), r);
+        double cost = r.squaredNorm();
+        Eigen::MatrixXd J(rows, 4);
+        double lambda = 1e-3;
+        for (int it = 0; it < 60; ++it) {
+            const double epsA = 1e-7;
+            const double epsT = 1e-7;
+            for (int k = 0; k < 4; ++k) {
+                Eigen::Vector4d pp = p;
+                pp[k] += (k == 0) ? epsA : epsT;
+                residual(makeX(pp), r2);
+                J.col(k) = (r2 - r) / ((k == 0) ? epsA : epsT);
+            }
+            const Eigen::Matrix4d JtJ = J.transpose() * J;
+            Eigen::Matrix4d A = JtJ;
+            for (int k = 0; k < 4; ++k) A(k, k) += lambda * std::max(JtJ(k, k), 1e-12);
+            const Eigen::Vector4d g = J.transpose() * r;
+            const Eigen::Vector4d dp = A.ldlt().solve(-g);
+            if (dp.hasNaN()) break;
+            const Eigen::Vector4d pn = p + dp;
+            residual(makeX(pn), r2);
+            const double cost2 = r2.squaredNorm();
+            if (cost2 < cost) {
+                p = pn;
+                r = r2;
+                cost = cost2;
+                lambda = std::max(lambda * 0.3, 1e-9);
+                if (dp.norm() < 1e-12) break;
+            } else {
+                lambda = std::min(lambda * 10.0, 1e6);
+                if (lambda >= 1e6) break;
+            }
+        }
+        out.X = makeX(p);
+        out.ok = true;
+        return out;
+    };
+
+    std::vector<int> allIdx(N);
+    for (int i = 0; i < N; ++i) allIdx[i] = i;
+    const SolveOut full = solveFrom(allIdx);
+    if (!full.ok) {
+        rep.error = full.error;
+        return rep;
+    }
+
+    rep.T = cv::Matx44d::eye();
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            rep.T(r, c) = full.X(r, c);
+    rep.axisAngleDeg = twistAboutAxis(full.X.topLeftCorner<3, 3>(), a) * 180.0 / M_PI;
+    rep.nStations = N;
+    rep.nTranslationPairs = full.nTransPairs;
+
+    // 逐站误差：T_i = G_i·X·C_i（base<-board）应恒定，偏离均值的量就是每站误差(与原软件同口径)
+    {
+        std::vector<Eigen::Matrix4d> Ts(N);
+        Eigen::Vector3d tmean = Eigen::Vector3d::Zero();
+        for (int i = 0; i < N; ++i) {
+            Ts[i] = G[i] * full.X * C[i];
+            tmean += Ts[i].block<3, 1>(0, 3);
+        }
+        tmean /= (double)N;
+        const Eigen::Matrix3d Rmean = averageRotation(Ts);
+        double st = 0, sr = 0;
+        rep.stationTransMm.reserve(N);
+        rep.stationRotDeg.reserve(N);
+        for (int i = 0; i < N; ++i) {
+            const double dt = (Ts[i].block<3, 1>(0, 3) - tmean).norm() * 1000.0;
+            const double dr = rotAngleRad(Rmean.transpose() * Ts[i].topLeftCorner<3, 3>()) * 180.0 / M_PI;
+            rep.stationTransMm.push_back(dt);
+            rep.stationRotDeg.push_back(dr);
+            st += dt * dt;
+            sr += dr * dr;
+        }
+        rep.rmsTransMm = std::sqrt(st / (double)N);
+        rep.rmsRotDeg = std::sqrt(sr / (double)N);
+    }
+
+    // 留一法：去掉任一站重解，最大偏移即不确定度（站位本身有系统偏差时这里会明显变差）
+    {
+        double maxT = 0, maxR = 0;
+        bool any = false;
+        for (int drop = 0; drop < N; ++drop) {
+            std::vector<int> idx;
+            idx.reserve(N - 1);
+            for (int i = 0; i < N; ++i)
+                if (i != drop) idx.push_back(i);
+            const SolveOut loo = solveFrom(idx);
+            if (!loo.ok) continue;
+            const Eigen::Matrix4d D = full.X.inverse() * loo.X;
+            maxT = std::max(maxT, D.block<3, 1>(0, 3).norm() * 1000.0);
+            maxR = std::max(maxR, rotAngleRad(D.topLeftCorner<3, 3>()) * 180.0 / M_PI);
+            any = true;
+        }
+        if (any) {
+            rep.looTransMm = maxT;
+            rep.looRotDeg = maxR;
+        }
+    }
+
+    rep.ok = true;
+    return rep;
+}
+
+
