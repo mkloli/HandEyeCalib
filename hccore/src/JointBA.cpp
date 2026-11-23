@@ -39,8 +39,8 @@ cv::Matx44d toC(const Eigen::Matrix4d& e)
 struct BaParams {
     // 手眼
     Eigen::Matrix4d X;
-    // 内参: fx fy cx cy k1 k2 p1 p2 (8 个, k3 固定)
-    double fx, fy, cx, cy, k1, k2, p1, p2;
+    // 内参: fx fy cx cy k1 k2 p1 p2 (8 个可优化, k3 固定参与投影)
+    double fx, fy, cx, cy, k1, k2, p1, p2, k3;
     // 每站板位姿 (cam->board)
     std::vector<Eigen::Matrix4d> boards;
     // 每站机器人位姿小修正 dG (左乘在 G 上, 平移 mm/旋转 deg 量纲在残差处统一):
@@ -59,7 +59,7 @@ Eigen::Vector2d project(const BaParams& P, int s, const Eigen::Vector3d& pb)
         T(2, 0) * pb[0] + T(2, 1) * pb[1] + T(2, 2) * pb[2] + T(2, 3));
     const double x = pc[0] / pc[2], y = pc[1] / pc[2];
     const double r2 = x * x + y * y;
-    const double radial = 1 + P.k1 * r2 + P.k2 * r2 * r2;
+    const double radial = 1 + P.k1 * r2 + P.k2 * r2 * r2 + P.k3 * r2 * r2 * r2;
     const double dx = x * radial + 2 * P.p1 * x * y + P.p2 * (r2 + 2 * x * x);
     const double dy = y * radial + P.p1 * (r2 + 2 * y * y) + 2 * P.p2 * x * y;
     return { P.fx * dx + P.cx, P.fy * dy + P.cy };
@@ -115,6 +115,7 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
     P.k2 = intr.dist.total() > 1 ? intr.dist.at<double>(1) : 0;
     P.p1 = intr.dist.total() > 2 ? intr.dist.at<double>(2) : 0;
     P.p2 = intr.dist.total() > 3 ? intr.dist.at<double>(3) : 0;
+    P.k3 = intr.dist.total() > 4 ? intr.dist.at<double>(4) : 0;
     P.optIntr = optimizeIntr && N >= 10; // 站位少时内参病态, 强制关
     P.dG.assign(N, Eigen::Matrix4d::Identity());
     Intrinsics tmp = intr;
@@ -282,19 +283,32 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
         std::sort(rr.begin(), rr.end());
         c = std::max(0.1, rr[rr.size() / 2] * 2.5);
     }
-    const double handEyeW = 1.0; // 手眼约束权重 (相对 px 残差)
+    // 链约束权重: 全连接有 N(N-1)/2 对, 每站参与 N-1 对; 按 1/sqrt(N-1) 缩放残差(=代价 1/(N-1)),
+    // 使链约束总量随 N 线性增长, 与重投影项同阶 (旧实现 handEyeW 定义未用, 链项按 N^2 增长压制重投影)
+    const double handEyeW = 1.0 / std::sqrt(std::max(1, N - 1));
+    const int chainStart = nFeatTotal * 2;
+    const int regStart = nFeatTotal * 2 + nChain * 6;
+    auto applyChainW = [&](Eigen::VectorXd& r) {
+        r.segment(chainStart, nChain * 6) *= handEyeW;
+    };
+    // 标准 Cauchy 代价 / IRLS 权
+    auto rhoOf = [&](int k, double rn) {
+        if (k >= regStart) return 0.5 * rn * rn;
+        const double cc = (k < chainStart) ? c : 0.5;
+        return 0.5 * cc * cc * std::log(1.0 + rn * rn / (cc * cc));
+    };
 
     for (int iter = 0; iter < 60; ++iter) {
         Eigen::VectorXd r(nResid);
         fullResid(P, r, nullptr);
+        applyChainW(r);
         // 权重: 重投影/链约束用 Cauchy 核; 末尾 6*N 的机器人修正正则不用核(先验即二次型)
-        const int regStart = nFeatTotal * 2 + nChain * 6;
         Eigen::VectorXd w(nResid);
         for (int k = 0; k < nResid; ++k) {
             if (k >= regStart) { w(k) = 1.0; continue; }
             const double rn = std::abs(r(k));
-            const double cc = (k < nFeatTotal * 2) ? c : 0.5; // 链约束用 0.5(deg/mm) 核
-            w(k) = 1.0 / (1.0 + (rn * rn) / (cc * cc));
+            const double cc = (k < chainStart) ? c : 0.5; // 链约束用 0.5(deg/mm) 核
+            w(k) = std::sqrt(1.0 / (1.0 + (rn * rn) / (cc * cc))); // IRLS 行缩放取 sqrt(w)
         }
         // 雅可比 (数值, 逐参数)
         Eigen::MatrixXd J(nResid, nParam);
@@ -308,45 +322,41 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
             Eigen::VectorXd rp(nResid), rm(nResid);
             fullResid(Pp, rp, nullptr);
             fullResid(Pm, rm, nullptr);
+            applyChainW(rp);
+            applyChainW(rm);
             J.col(p) = (rp - rm) / (2 * eps);
             for (int k = 0; k < nResid; ++k) J(k, p) *= w(k);
         }
         Eigen::VectorXd rw(nResid);
         for (int k = 0; k < nResid; ++k) rw(k) = r(k) * w(k);
-        Eigen::MatrixXd H = J.transpose() * J;
-        H.diagonal().array() *= (1.0 + lambda);
-        Eigen::VectorXd g = -J.transpose() * rw;
-        Eigen::VectorXd dp = H.ldlt().solve(g);
-        if (dp.hasNaN()) { out.error = "LM 步出现 NaN"; break; }
-        // 步长限制
-        const double ndp = dp.norm();
-        if (ndp > 1.0) dp *= 1.0 / ndp;
-        // 代价比较 (加权)
+        const Eigen::MatrixXd H0 = J.transpose() * J;
+        const Eigen::VectorXd g = -J.transpose() * rw;
+        // 代价: 标准 Cauchy rho (旧实现 0.5*w*r^2 不是 IRLS 对应的目标函数)
         auto wcost = [&](const BaParams& Px) {
             Eigen::VectorXd rx(nResid);
             fullResid(Px, rx, nullptr);
+            applyChainW(rx);
             double s = 0;
-            for (int k = 0; k < nResid; ++k) {
-                const double rn = std::abs(rx(k));
-                if (k >= regStart) { s += 0.5 * rn * rn; continue; }
-                const double cc = (k < nFeatTotal * 2) ? c : 0.5;
-                const double wk = 1.0 / (1.0 + (rn * rn) / (cc * cc));
-                s += 0.5 * wk * rn * rn;
-            }
+            for (int k = 0; k < nResid; ++k) s += rhoOf(k, std::abs(rx(k)));
             return s;
         };
         const double c0 = wcost(P);
+        // 标准 LM: 被拒则 λ×10 重解(旧实现只缩步长后直接放弃), 接受则 λ×0.4
+        bool accepted = false;
         BaParams Pn;
-        paramDelta(Pn, dp);
-        double c1 = wcost(Pn);
-        bool accepted = c1 < c0;
-        for (int h = 0; !accepted && h < 6; ++h) {
-            dp *= 0.5;
+        Eigen::VectorXd dp;
+        for (int tries = 0; tries < 10 && !accepted; ++tries) {
+            Eigen::MatrixXd H = H0;
+            H.diagonal().array() += lambda * H0.diagonal().array().max(1e-12);
+            dp = H.ldlt().solve(g);
+            if (dp.hasNaN()) { lambda = std::min(lambda * 10.0, 1e8); continue; }
+            const double ndp = dp.norm();
+            if (ndp > 1.0) dp *= 1.0 / ndp;
             paramDelta(Pn, dp);
-            c1 = wcost(Pn);
-            accepted = c1 < c0;
+            accepted = wcost(Pn) < c0;
+            if (!accepted) lambda = std::min(lambda * 10.0, 1e8);
         }
-        if (!accepted) break;
+        if (!accepted) break; // λ 已很大仍无法下降: 视为收敛
         P = Pn;
         lambda = std::max(lambda * 0.4, 1e-9);
         out.nIter = iter + 1;
@@ -363,7 +373,7 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
     out.K.at<double>(1, 1) = P.fy;
     out.K.at<double>(0, 2) = P.cx;
     out.K.at<double>(1, 2) = P.cy;
-    out.dist = (cv::Mat_<double>(1, 5) << P.k1, P.k2, P.p1, P.p2, 0);
+    out.dist = (cv::Mat_<double>(1, 5) << P.k1, P.k2, P.p1, P.p2, P.k3);
     out.boards.resize(N);
     for (int i = 0; i < N; ++i) out.boards[i] = toC(P.boards[i]);
     // 机器人修正统计

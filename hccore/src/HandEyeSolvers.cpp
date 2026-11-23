@@ -38,6 +38,20 @@ double rotAngleDeg(const Eigen::Matrix3d& R)
     return std::acos(std::min(1.0, std::max(-1.0, (R.trace() - 1.0) / 2.0))) * 180.0 / M_PI;
 }
 
+// AX=XB 单对残差: 旋转(deg) + 平移(m)
+void pairResidual(const Eigen::Matrix4d& A, const Eigen::Matrix4d& B, const Eigen::Matrix4d& X,
+                  double& rd, double& tm)
+{
+    const Eigen::Matrix3d Ra = A.topLeftCorner<3,3>();
+    const Eigen::Matrix3d Rb = B.topLeftCorner<3,3>();
+    const Eigen::Matrix3d Rx = X.topLeftCorner<3,3>();
+    const Eigen::Matrix3d E = Rb.transpose() * Rx.transpose() * Ra * Rx;   // Ra*Rx = Rx*Rb 时 E = I
+    rd = std::acos(std::min(1.0, std::max(-1.0, (E.trace() - 1.0) / 2.0))) * 180.0 / M_PI;
+    const Eigen::Vector3d dtr = (Ra - Eigen::Matrix3d::Identity()) * X.block<3,1>(0,3)
+                              - Rx * B.block<3,1>(0,3) + A.block<3,1>(0,3);
+    tm = dtr.norm();
+}
+
 // ---------- Tsai-Lenz ----------
 Eigen::Matrix4d solveTsai(const std::vector<Eigen::Matrix4d>& A, const std::vector<Eigen::Matrix4d>& B)
 {
@@ -77,15 +91,18 @@ Eigen::Matrix4d solveTsai(const std::vector<Eigen::Matrix4d>& A, const std::vect
     return X;
 }
 
-// ---------- Park (旋转轴最小二乘) ----------
-// αi,βi 为 A,B 的单位旋转轴, M = Σ α β^T, Rx = U V^T 使 Rx α ≈ β
+// ---------- Park (旋转对数向量最小二乘) ----------
+// αi,βi 为 A,B 的旋转对数向量 θ·n (Park-Martin 原式), M = Σ α β^T, Rx = U V^T 使 Rx β ≈ α (Ra Rx = Rx Rb)。
+// 用 θ·n 而非单位轴: 小转角对的轴噪声大, 自然按转角降权; 转角 <0.5° 的对直接跳过(轴无定义)
 Eigen::Matrix3d solveRotationPark(const std::vector<Eigen::Matrix4d>& A, const std::vector<Eigen::Matrix4d>& B)
 {
     Eigen::Matrix3d M = Eigen::Matrix3d::Zero();
+    const double kMinAng = 0.5 * M_PI / 180.0;
     for (size_t i = 0; i < A.size(); ++i) {
         Eigen::AngleAxisd a(A[i].topLeftCorner<3, 3>());
         Eigen::AngleAxisd b(B[i].topLeftCorner<3, 3>());
-        M += a.axis() * b.axis().transpose();
+        if (a.angle() < kMinAng || b.angle() < kMinAng) continue;
+        M += (a.angle() * a.axis()) * (b.angle() * b.axis()).transpose();
     }
     Eigen::JacobiSVD<Eigen::Matrix3d> svd(M, Eigen::ComputeFullU | Eigen::ComputeFullV);
     Eigen::Matrix3d R = svd.matrixU() * svd.matrixV().transpose();
@@ -246,20 +263,21 @@ HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand, bool allPairs
     const Eigen::Matrix4d xTsai = solveTsai(A, B);
     const Eigen::Matrix4d xPark = solvePark(A, B);
     Eigen::Matrix4d xHoraud = xTsai;
-    // 非线性精化仅在初值残差较小时进行, 防止数值雅可比在病态数据下发散
+    // 非线性精化(GN): 只接受统一口径代价(旋转 deg^2 + 平移 mm^2) 下降的解。
+    // 旧判据 ||AX-XB||_F^2 把无量纲旋转块和米制平移块混加, 平移(m)几乎不起作用
     {
-        double r0 = 0;
-        for (size_t i = 0; i < A.size(); ++i) {
-            const Eigen::Matrix4d d = A[i] * xTsai - xTsai * B[i];
-            r0 += d.squaredNorm();
-        }
+        auto unifiedCost = [&](const Eigen::Matrix4d& X) {
+            double s = 0, rd, tm;
+            for (size_t i = 0; i < A.size(); ++i) {
+                pairResidual(A[i], B[i], X, rd, tm);
+                s += rd * rd + (tm * 1000.0) * (tm * 1000.0);
+            }
+            return s;
+        };
+        const double r0 = unifiedCost(xTsai);
         const Eigen::Matrix4d xH = solveHoraud(A, B, xTsai);
-        double r1 = 0;
-        for (size_t i = 0; i < A.size(); ++i) {
-            const Eigen::Matrix4d d = A[i] * xH - xH * B[i];
-            r1 += d.squaredNorm();
-        }
-        if (r1 < r0) xHoraud = xH; // 只接受下降的解
+        const double r1 = unifiedCost(xH);
+        if (r1 < r0 && !xH.hasNaN()) xHoraud = xH; // 只接受下降的解
     }
 
     double maxRot = 0, maxTr = 0;
@@ -277,12 +295,11 @@ HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand, bool allPairs
         for (int c = 0; c < 4; ++c)
             rep.T(r, c) = Xsolved(r, c);
 
-    // AX-XB 残差
+    // AX-XB 残差 (统一口径: 旋转用 Log(Rb^T Rx^T Ra Rx), 旧实现 rotAngle(I + d) 中 I+d 不是旋转矩阵)
     double sr = 0, st = 0;
     for (size_t i = 0; i < A.size(); ++i) {
-        const Eigen::Matrix4d d = A[i] * Xsolved - Xsolved * B[i];
-        const double rr = rotAngleDeg(Eigen::Matrix3d::Identity() + d.topLeftCorner<3, 3>());
-        const double rt = d.block<3, 1>(0, 3).norm();
+        double rr, rt;
+        pairResidual(A[i], B[i], Xsolved, rr, rt);
         rep.pairRotDeg.push_back(rr);
         rep.pairTransMm.push_back(rt * 1000.0);
         rep.pairI.push_back(pi[i]);
@@ -405,12 +422,14 @@ AlignmentCheckResult checkPoseAlignment(const HandEyeInput& in, bool eyeInHand, 
     double best = 1e18;
     int bestD = 0;
     for (int d = -2; d <= 2; ++d) {
-        const int n = N - std::abs(d);
-        if (n < 3) continue;
+        // target2cam[i] 配 gripper2base[i+d], 只取两侧都在范围内的重叠段:
+        // i ∈ [max(0,-d), min(N,N-d)). 旧实现用 clamp, d<0 时前 |d| 站全配 G[0], 制造 A=I 的假对,
+        // 负方向错位永远测不出来。
+        const int i0 = std::max(0, -d), i1 = std::min(N, N - d);
+        if (i1 - i0 < 3) continue;
         HandEyeInput shifted;
-        for (int i = 0; i < n; ++i) {
-            const int gi = std::min(std::max(i + d, 0), N - 1); // 位姿整体挪 d 站
-            shifted.gripper2base.push_back(in.gripper2base[gi]);
+        for (int i = i0; i < i1; ++i) {
+            shifted.gripper2base.push_back(in.gripper2base[i + d]);
             shifted.target2cam.push_back(in.target2cam[i]);
         }
         const auto rep = solveHandEye(shifted, eyeInHand, allPairs);
@@ -431,24 +450,48 @@ AlignmentCheckResult checkPoseAlignment(const HandEyeInput& in, bool eyeInHand, 
 }
 
 ObservabilityResult checkObservability(const HandEyeInput& in){
+    // 注意: 签名未带 eyeInHand, 这里的判据只看机器人旋转轴的"方向分布", 对 A=G_i^-1 G_j 和
+    // 眼在手外的 G_i G_j^-1 而言轴方向集合只差一个整体旋转(逆的轴取反), 分布/秩/角度覆盖不变, 故结论两种模式通用。
     ObservabilityResult obs;
     if (in.gripper2base.size() < 3) { obs.advice = "站位不足"; return obs; }
-    Eigen::MatrixXd axes((Eigen::Index)in.gripper2base.size() - 1, 3);
+    // 与求解一致: 用全连接对; 跳过转角 <1° 的对(纯平移对的轴是任意值, 会伪造"轴分布良好")
+    const int N = (int)in.gripper2base.size();
+    const double kMinAng = 1.0 * M_PI / 180.0;
+    std::vector<Eigen::Vector3d> axList;
     double maxRot = 0;
-    for (size_t i = 1; i < in.gripper2base.size(); ++i) {
-        Eigen::Matrix3d dR = toEigen(in.gripper2base[i].inv() * in.gripper2base[i - 1]).topLeftCorner<3, 3>();
-        const double ang = std::acos(std::min(1.0, std::max(-1.0, (dR.trace() - 1) / 2)));
-        maxRot = std::max(maxRot, ang * 180 / M_PI);
-        Eigen::AngleAxisd aa(dR);
-        for (int c = 0; c < 3; ++c) axes((Eigen::Index)i - 1, c) = aa.axis()(c);
-    }
+    for (int i = 0; i < N; ++i)
+        for (int j = i + 1; j < N; ++j) {
+            const Eigen::Matrix3d dR = toEigen(in.gripper2base[i].inv() * in.gripper2base[j]).topLeftCorner<3, 3>();
+            const Eigen::AngleAxisd aa(dR);
+            maxRot = std::max(maxRot, aa.angle() * 180 / M_PI);
+            if (aa.angle() < kMinAng) continue;
+            axList.push_back(aa.axis());
+        }
     obs.rotCoverageDeg = maxRot;
-    Eigen::JacobiSVD<Eigen::MatrixXd> svd(axes, Eigen::ComputeThinU | Eigen::ComputeThinV);
-    const auto s = svd.singularValues();
-    obs.cond = s.minCoeff() > 1e-12 ? s.maxCoeff() / s.minCoeff() : 1e12;
+    if (axList.size() < 2) {
+        obs.advice = "有效旋转对不足(几乎全为纯平移), 旋转不可观; 若为 4 轴机构请改用单轴/锁定旋转模式";
+        obs.singleAxis = axList.size() == 1;
+        if (obs.singleAxis) obs.dominantAxis = axList[0];
+        return obs;
+    }
+    // 轴方向散布矩阵 S = Σ n n^T (对 n/-n 符号无关, 比直接 SVD 轴矩阵稳)
+    Eigen::Matrix3d S = Eigen::Matrix3d::Zero();
+    for (const auto& v : axList) S += v * v.transpose();
+    S /= (double)axList.size();
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(S);
+    const Eigen::Vector3d ev = eig.eigenvalues(); // 升序, 和为 1
+    obs.cond = ev[0] > 1e-12 ? std::sqrt(ev[2] / ev[0]) : 1e12;
+    // 单轴判定: 次大特征值 <1% (所有旋转轴平行, 典型 SCARA/xyzrz)
+    if (ev[1] < 0.01) {
+        obs.singleAxis = true;
+        obs.dominantAxis = eig.eigenvectors().col(2).normalized();
+        if (obs.dominantAxis.z() < 0) obs.dominantAxis = -obs.dominantAxis;
+        obs.advice = "检测到单轴旋转(所有旋转轴平行, 如 SCARA/xyzrz): 通用 AX=XB 不适用, 应使用单轴模式(沿轴平移需先验)";
+        return obs;
+    }
     if (maxRot < 10.0) {
         obs.advice = "旋转覆盖不足 10°, 建议站位间加大姿态变化";
-    } else if (s.minCoeff() < 0.05) {
+    } else if (ev[0] < 0.01) {
         obs.advice = "旋转轴分布退化(某方向缺旋转), 对应手眼分量不可观, 建议多方向变换姿态";
     } else {
         obs.ok = true;
@@ -585,14 +628,20 @@ SingleAxisReport solveSingleAxis(const HandEyeInput& in, bool eyeInHand,
             R0 = V * hsvd.matrixU().transpose();
         }
 
-        // ② 全站位精解，只 4 个参数：p[0] = 绕 a 的角(rad)，p[1..3] = 相机->法兰平移(m)。
+        // ② 全站位精解，只 3 个参数：p[0] = 绕 a 的角(rad)，p[1..2] = 平移在垂直于 a 平面内的两个分量(m)。
+        //    沿回转轴 a 的平移分量在纯单轴运动下严格不可观测(雅可比列恒为 0), 固定为先验 priorT·a,
+        //    否则 LM 中该方向只受噪声驱动(漂移或 ldlt 出 NaN 提前退出), 且污染 LOO 不确定度。
         //    R(θ) = Rot(a,θ)·R0 正是「单轴旋转时 R 绕 a 不可观」的补正方向（Rot(a,θ)·R0 ≡ R0·Rot(R0⁻¹a,θ)）。
         const double wRot = 0.5;   // m/rad：把角度残差折算到与平移同量级，避免被平移压制
         const int rows = (int)(n - 1) * 6;
-        auto makeX = [&](const Eigen::Vector4d& p) {
+        Eigen::Vector3d u1 = a.cross((std::abs(a.x()) < 0.9) ? Eigen::Vector3d::UnitX()
+                                                               : Eigen::Vector3d::UnitY()).normalized();
+        const Eigen::Vector3d u2 = a.cross(u1).normalized();
+        const double tAxis = priorT.dot(a); // 不可观测分量: 取先验
+        auto makeX = [&](const Eigen::Vector3d& p) {
             Eigen::Matrix4d X = Eigen::Matrix4d::Identity();
             X.topLeftCorner<3, 3>() = Eigen::AngleAxisd(p[0], a).toRotationMatrix() * R0;
-            X.block<3, 1>(0, 3) = p.segment<3>(1);
+            X.block<3, 1>(0, 3) = p[1] * u1 + p[2] * u2 + tAxis * a;
             return X;
         };
         auto residual = [&](const Eigen::Matrix4d& X, Eigen::VectorXd& r) {
@@ -606,29 +655,28 @@ SingleAxisReport solveSingleAxis(const HandEyeInput& in, bool eyeInHand,
             }
         };
 
-        Eigen::Vector4d p = Eigen::Vector4d::Zero();
-        p.segment<3>(1) = priorT;
+        Eigen::Vector3d p(0.0, priorT.dot(u1), priorT.dot(u2));
         Eigen::VectorXd r(rows), r2(rows);
         residual(makeX(p), r);
         double cost = r.squaredNorm();
-        Eigen::MatrixXd J(rows, 4);
+        Eigen::MatrixXd J(rows, 3);
         double lambda = 1e-3;
         for (int it = 0; it < 60; ++it) {
             const double epsA = 1e-7;
             const double epsT = 1e-7;
-            for (int k = 0; k < 4; ++k) {
-                Eigen::Vector4d pp = p;
+            for (int k = 0; k < 3; ++k) {
+                Eigen::Vector3d pp = p;
                 pp[k] += (k == 0) ? epsA : epsT;
                 residual(makeX(pp), r2);
                 J.col(k) = (r2 - r) / ((k == 0) ? epsA : epsT);
             }
-            const Eigen::Matrix4d JtJ = J.transpose() * J;
-            Eigen::Matrix4d A = JtJ;
-            for (int k = 0; k < 4; ++k) A(k, k) += lambda * std::max(JtJ(k, k), 1e-12);
-            const Eigen::Vector4d g = J.transpose() * r;
-            const Eigen::Vector4d dp = A.ldlt().solve(-g);
+            const Eigen::Matrix3d JtJ = J.transpose() * J;
+            Eigen::Matrix3d A = JtJ;
+            for (int k = 0; k < 3; ++k) A(k, k) += lambda * std::max(JtJ(k, k), 1e-12);
+            const Eigen::Vector3d g = J.transpose() * r;
+            const Eigen::Vector3d dp = A.ldlt().solve(-g);
             if (dp.hasNaN()) break;
-            const Eigen::Vector4d pn = p + dp;
+            const Eigen::Vector3d pn = p + dp;
             residual(makeX(pn), r2);
             const double cost2 = r2.squaredNorm();
             if (cost2 < cost) {
@@ -662,6 +710,30 @@ SingleAxisReport solveSingleAxis(const HandEyeInput& in, bool eyeInHand,
     rep.axisAngleDeg = twistAboutAxis(full.X.topLeftCorner<3, 3>(), a) * 180.0 / M_PI;
     rep.nStations = N;
     rep.nTranslationPairs = full.nTransPairs;
+
+    // 回转轴一致性: 从旋转对估计法兰系下的实际回转轴, 与输入 axis 比对。
+    // 用户给的 axis 偏了(如法兰 Z 与机构 J4 不平行、或眼在手外取逆后轴方向变了)会被 θ/倾角吸收, 不报错但结果有偏。
+    {
+        Eigen::Matrix3d S = Eigen::Matrix3d::Zero();
+        int nr = 0;
+        for (int i = 0; i < N; ++i)
+            for (int j = i + 1; j < N; ++j) {
+                const Eigen::AngleAxisd aa((G[i].inverse() * G[j]).topLeftCorner<3, 3>());
+                if (aa.angle() < 2.0 * M_PI / 180.0) continue;
+                S += aa.axis() * aa.axis().transpose();
+                ++nr;
+            }
+        if (nr > 0) {
+            Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(S);
+            Eigen::Vector3d est = eig.eigenvectors().col(2).normalized();
+            if (est.dot(a) < 0) est = -est;
+            rep.estimatedAxis = est;
+            rep.axisDevDeg = std::acos(std::min(1.0, std::abs(est.dot(a)))) * 180.0 / M_PI;
+            if (rep.axisDevDeg > 0.5)
+                rep.warning = "输入回转轴与数据估计轴偏差 " + std::to_string(rep.axisDevDeg).substr(0, 5) +
+                              "°, 建议改用估计轴 estimatedAxis 重解";
+        }
+    }
 
     // 逐站误差：T_i = G_i·X·C_i（base<-board）应恒定，偏离均值的量就是每站误差(与原软件同口径)
     {

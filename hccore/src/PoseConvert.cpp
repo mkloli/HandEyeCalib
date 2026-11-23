@@ -8,6 +8,12 @@ namespace hc {
 
 Eigen::Matrix3d rpyToRotation(double a, double b, double c, EulerOrder order, AxisFrame frame)
 {
+    // 动轴(intrinsic): 按同一轴序依次绕"当前"轴旋转, 等价于矩阵右乘: 如 Intrinsic XYZ = Rx(a)*Ry(b)*Rz(c)。
+    // 恒等式: Rx(a)Ry(b)Rz(c) = [Rz(-c)Ry(-b)Rx(-a)]^T, 即 Intrinsic(v) = Extrinsic(-v)^T。
+    // (旧实现直接取 Extrinsic(v)^T, 得到的是逆旋转, 对 SCARA 表现为 Rz 符号反转)
+    if (frame == AxisFrame::Intrinsic)
+        return rpyToRotation(-a, -b, -c, order, AxisFrame::Extrinsic).transpose();
+
     const auto Rx = [](double t) { Eigen::Matrix3d m; m << 1,0,0, 0,cos(t),-sin(t), 0,sin(t),cos(t); return m; };
     const auto Ry = [](double t) { Eigen::Matrix3d m; m << cos(t),0,sin(t), 0,1,0, -sin(t),0,cos(t); return m; };
     const auto Rz = [](double t) { Eigen::Matrix3d m; m << cos(t),-sin(t),0, sin(t),cos(t),0, 0,0,1; return m; };
@@ -17,16 +23,14 @@ Eigen::Matrix3d rpyToRotation(double a, double b, double c, EulerOrder order, Ax
     case EulerOrder::ZYX: R = Rx(c) * Ry(b) * Rz(a); break;
     case EulerOrder::ZXZ: R = Rz(c) * Rx(b) * Rz(a); break;
     }
-    // 动轴(intrinsic)与静轴(extrinsic)互为倒序, Extrinsic XYZ == Intrinsic ZYX 顺序交换
-    if (frame == AxisFrame::Intrinsic)
-        R = R.transpose().eval();
     return R;
 }
 
 Eigen::Vector3d rotationToRpy(const Eigen::Matrix3d& R, EulerOrder order, AxisFrame frame)
 {
+    // 与 rpyToRotation 互逆: R = Extrinsic(-v)^T  =>  v = -rpy_ext(R^T)
     if (frame == AxisFrame::Intrinsic)
-        return rotationToRpy(Eigen::Matrix3d(R.transpose()), order, AxisFrame::Extrinsic);
+        return -rotationToRpy(Eigen::Matrix3d(R.transpose()), order, AxisFrame::Extrinsic);
     Eigen::Vector3d r(0, 0, 0);
     if (order == EulerOrder::XYZ) {
         // R = Rz(c)*Ry(b)*Rx(a): 直接元素

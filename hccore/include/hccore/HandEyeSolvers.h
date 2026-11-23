@@ -51,6 +51,9 @@ struct SingleAxisReport {
     double looRotDeg = 0;         // 留一法旋转不确定度（deg）
     int nStations = 0;
     int nTranslationPairs = 0;
+    Eigen::Vector3d estimatedAxis = Eigen::Vector3d::Zero(); // 由旋转对估计的回转轴(法兰系)
+    double axisDevDeg = -1;       // 输入 axis 与估计轴夹角(deg), -1=无有效旋转对
+    std::string warning;          // 非致命告警(如回转轴偏差过大)
     std::vector<double> stationTransMm; // 每站偏离均值（mm）
     std::vector<double> stationRotDeg;  // 每站偏离均值（deg）
 };
@@ -105,6 +108,8 @@ struct ObservabilityResult {
     bool ok = false;
     double cond = 0;             // 旋转轴矩阵条件数
     double rotCoverageDeg = 0;   // 相邻位姿旋转覆盖最大角(deg)
+    bool singleAxis = false;     // 所有旋转轴平行(SCARA/xyzrz): 应改走 solveSingleAxis
+    Eigen::Vector3d dominantAxis = Eigen::Vector3d::UnitZ(); // 单轴时估计的回转轴(法兰系), 可作 solveSingleAxis 的 axis
     std::string advice;
 };
 HCCORE_API ObservabilityResult checkObservability(const HandEyeInput& in);

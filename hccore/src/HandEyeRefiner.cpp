@@ -37,6 +37,12 @@ double cauchyWeight(double r2, double c)
     return 1.0 / (1.0 + r2 / (c * c));
 }
 
+// Cauchy 代价: rho(s) = 0.5 c^2 log(1 + s/c^2), s = r^2 (标准 M 估计, 对应 IRLS 权 w = 1/(1+s/c^2))
+double cauchyCost(double r2, double c)
+{
+    return 0.5 * c * c * std::log(1.0 + r2 / (c * c));
+}
+
 struct Increments {
     std::vector<Eigen::Matrix4d> A, B;
     std::vector<int> pi, pj;   // 每对对应的站位索引
@@ -97,6 +103,62 @@ auto makeResidual = [](const std::vector<Eigen::Matrix4d>& A,
     }
 };
 
+// 判定用的每对残差(带配对站号), 供"按站位聚合"打分
+struct PairResiduals {
+    std::vector<int> pi, pj;
+    std::vector<double> rotDeg, transMm;
+};
+
+// 在给定解 X 处用"全对"(全部 i<j)重算每对残差。求解配对模式(allPairs)只决定解本身,
+// 判定口径必须与它解耦: 相邻对模式下每站只出现在 1~2 对里, 取中位数等于取较大值,
+// 与坏站配对的好站(只有那 1 对被抬高)得分会和坏站一样超阈, 谁先被删取决于序号 ->
+// 误删邻站。全对聚合下坏站的所有对都偏大(中位数≈坏偏移), 好站只占 1/(N-1) 的对,
+// 中位数仍是噪声水平。
+PairResiduals fullPairResiduals(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X)
+{
+    PairResiduals out;
+    const auto inc = buildIncrements(in, eyeInHand, true);
+    const int n = (int)inc.A.size();
+    if (n <= 0) return out;
+    std::vector<int> active(n);
+    std::iota(active.begin(), active.end(), 0);
+    Eigen::Matrix4d Xe = toE(X);
+    Eigen::VectorXd r(n * 6);
+    out.rotDeg.assign(n, 0.0);
+    out.transMm.assign(n, 0.0);
+    makeResidual(inc.A, inc.B, Xe.topLeftCorner<3, 3>(), Xe.block<3, 1>(0, 3), active, r,
+                 &out.rotDeg, &out.transMm);
+    out.pi = inc.pi;
+    out.pj = inc.pj;
+    return out;
+}
+
+// 固定旋转场合的同类判定残差: 旋转已锁定, 只有平移方程 (Ra-I)t = Rx*tb - ta 可用
+PairResiduals fullPairTranslationResiduals(const HandEyeInput& in, bool eyeInHand,
+                                           const Eigen::Matrix3d& Rx, const Eigen::Vector3d& t)
+{
+    PairResiduals out;
+    const int N = (int)in.gripper2base.size();
+    if (N < 2) return out;
+    std::vector<Eigen::Matrix4d> G(N);
+    for (int i = 0; i < N; ++i) {
+        G[i] = toE(in.gripper2base[i]);
+        if (!eyeInHand) G[i] = G[i].inverse().eval();
+    }
+    for (int i = 0; i < N; ++i)
+        for (int j = i + 1; j < N; ++j) {
+            const Eigen::Matrix4d A = G[i].inverse() * G[j];
+            const Eigen::Matrix4d B = toE(in.target2cam[i]) * toE(in.target2cam[j]).inverse();
+            const Eigen::Vector3d res = (A.topLeftCorner<3, 3>() - Eigen::Matrix3d::Identity()) * t
+                                        - Rx * B.block<3, 1>(0, 3) + A.block<3, 1>(0, 3);
+            out.pi.push_back(i);
+            out.pj.push_back(j);
+            out.rotDeg.push_back(0.0);
+            out.transMm.push_back(res.norm() * 1000.0);
+        }
+    return out;
+}
+
 } // namespace
 
 RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X0,
@@ -140,7 +202,7 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
             const double rk = rn * rn + tn * tn;
             const double wk = cauchyWeight(rk, c);
             w(k) = wk;
-            costNew += 0.5 * wk * (rn * rn + tn * tn + c * c * std::log(1.0 + (rn * rn + tn * tn) / (c * c)));
+            costNew += cauchyCost(rk, c);
         }
         // 数值雅可比(对活跃对)
         Eigen::MatrixXd J(active.size() * 6, 6);
@@ -158,14 +220,15 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
             makeResidual(inc.A, inc.B, R2, t2, active, r2);
             J.col(k) = (r2 - r) / eps;
         }
+        // IRLS: 正规方程 J^T W J dx = -J^T W r, 行缩放乘 sqrt(w) (旧实现乘 w 等价于 W^2)
         Eigen::VectorXd rw2(active.size() * 6);
         for (int q = 0; q < (int)active.size(); ++q) {
-            rw2.segment<6>(q * 6) = r.segment<6>(q * 6) * w(q);
+            rw2.segment<6>(q * 6) = r.segment<6>(q * 6) * std::sqrt(w(q));
         }
         // 加权雅可比行
         Eigen::MatrixXd Jw = J;
         for (int q = 0; q < (int)active.size(); ++q)
-            Jw.middleRows<6>((Eigen::Index)q * 6) *= w(q);
+            Jw.middleRows<6>((Eigen::Index)q * 6) *= std::sqrt(w(q));
         const Eigen::Matrix<double, 6, 1> dx =
             (Jw.transpose() * Jw).ldlt().solve(-(Jw.transpose() * rw2));
         // 限步长 + 候选解
@@ -187,8 +250,7 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
             const double rn = rc.segment<3>(k * 6).norm();
             const double tn3 = rc.segment<3>(k * 6 + 3).norm();
             const double rk = rn * rn + tn3 * tn3;
-            const double wk = cauchyWeight(rk, c);
-            costCand += 0.5 * wk * (rk + c * c * std::log(1.0 + rk / (c * c)));
+            costCand += cauchyCost(rk, c);
         }
         if (costCand >= costNew || std::isnan(costCand)) {
             // 步长逐步减半重试, 最多 8 次
@@ -206,8 +268,7 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
                     const double rn = rc.segment<3>(k * 6).norm();
                     const double tn3 = rc.segment<3>(k * 6 + 3).norm();
                     const double rk = rn * rn + tn3 * tn3;
-                    const double wk = cauchyWeight(rk, c);
-                    costCand += 0.5 * wk * (rk + c * c * std::log(1.0 + rk / (c * c)));
+                    costCand += cauchyCost(rk, c);
                 }
                 if (costCand < costNew) accepted = true;
             }
@@ -314,16 +375,21 @@ RefineReport refineHandEye(const HandEyeInput& in, bool eyeInHand, const cv::Mat
             makeResidual(inc.A, inc.B, Rm, tm, allIdx, rm);
             Jf.col(k) = (rp - rm) / (2 * eps);
         }
+        // IRLS 等效加权: 正规方程为 J^T W J, 行缩放应乘 sqrt(w) (旧实现乘 w 相当于 W^2)
         for (int q = 0; q < n; ++q)
-            Jf.middleRows<6>((Eigen::Index)q * 6) *= wf(q);
+            Jf.middleRows<6>((Eigen::Index)q * 6) *= std::sqrt(wf(q));
         const Eigen::MatrixXd H = Jf.transpose() * Jf;
-        const int dof = std::max(1, nEff - 1); // 有效"对"数
+        // 自由度按"残差分量"计: 每对 6 个分量, 减 6 个参数 (旧实现按"对"计, 与 s2 口径不一致)
+        const int dof = nEff * 6 - 6;
         if (dof > 0 && H.fullPivLu().isInvertible()) {
-            const double s0 = std::sqrt(s2 / std::max(1.0, (double)dof));
-            const Eigen::MatrixXd cov = s0 * s0 * H.inverse();
+            const double s0sq = s2 / (double)dof;      // 单分量方差, 量纲 deg^2 / mm^2 混合
+            const Eigen::MatrixXd cov = s0sq * H.inverse();
+            // 单位换算: 参数是 rad(旋转增量) / m(平移), 残差是 deg / mm,
+            // 故 cov 为参数单位 (rad^2, m^2), 需换算回 deg / mm (旧实现漏换算, 旋转小 57.3 倍, 平移小 1000 倍)
+            const double kRot = 180.0 / M_PI, kTr = 1000.0;
             for (int k = 0; k < 3; ++k) {
-                if (cov(k, k) >= 0) rep.sigmaRotDeg[k] = std::sqrt(cov(k, k));
-                if (cov(k + 3, k + 3) >= 0) rep.sigmaTransMm[k] = std::sqrt(cov(k + 3, k + 3));
+                if (cov(k, k) >= 0) rep.sigmaRotDeg[k] = std::sqrt(cov(k, k)) * kRot;
+                if (cov(k + 3, k + 3) >= 0) rep.sigmaTransMm[k] = std::sqrt(cov(k + 3, k + 3)) * kTr;
             }
             // 95% 置信半径: 3 自由度 chi2(0.95)=7.815 -> sqrt=2.795, 乘 1σ 范数
             const double k95 = std::sqrt(7.815);
@@ -397,16 +463,21 @@ OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::M
     HandEyeInput in2 = in;
     std::vector<int> map2orig;
     for (size_t i = 0; i < in.gripper2base.size(); ++i) map2orig.push_back((int)i);
-    for (int round = 0; round < 8; ++round) {
+    // 每轮只删 1 站; 轮数上限 = 原站数 1/3 (超过说明数据整体有问题, 不应继续删)
+    const int maxRounds = std::max(1, (int)in.gripper2base.size() / 3);
+    for (int round = 0; round < maxRounds; ++round) {
         const auto closedIter = solveHandEye(in2, eyeInHand, allPairs);
         const cv::Matx44d Xstart = closedIter.ok ? closedIter.T : X0;
         RefineReport rp = refineHandEye(in2, eyeInHand, Xstart, 0.0, allPairs);
         if (!rp.ok) break;
-        const int np = (int)rp.rotDeg.size();
+        // 判定残差一律用全对在该解处重算(求解仍按 allPairs), 见 fullPairResiduals 注释
+        const PairResiduals pr = fullPairResiduals(in2, eyeInHand, rp.T);
+        const int np = (int)pr.rotDeg.size();
+        if (np <= 0) break;
         // 阈值: 自动 = 中位数*4 (保底 0.05deg/0.2mm)
         double tr2 = threshRotDeg, tt2 = threshTransMm;
         if (tr2 <= 0 || tt2 <= 0) {
-            std::vector<double> rotS = rp.rotDeg, trS = rp.transMm;
+            std::vector<double> rotS = pr.rotDeg, trS = pr.transMm;
             std::sort(rotS.begin(), rotS.end());
             std::sort(trS.begin(), trS.end());
             if (tr2 <= 0) tr2 = std::max(0.05, rotS[np / 2] * 4);
@@ -416,10 +487,10 @@ OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::M
         const int ns = (int)in2.gripper2base.size();
         std::vector<std::vector<double>> rotOf(ns), trOf(ns);
         for (int k = 0; k < np; ++k) {
-            rotOf[rp.pairI[k]].push_back(rp.rotDeg[k]);
-            trOf[rp.pairI[k]].push_back(rp.transMm[k]);
-            rotOf[rp.pairJ[k]].push_back(rp.rotDeg[k]);
-            trOf[rp.pairJ[k]].push_back(rp.transMm[k]);
+            rotOf[pr.pi[k]].push_back(pr.rotDeg[k]);
+            trOf[pr.pi[k]].push_back(pr.transMm[k]);
+            rotOf[pr.pj[k]].push_back(pr.rotDeg[k]);
+            trOf[pr.pj[k]].push_back(pr.transMm[k]);
         }
         auto medOf = [](std::vector<double> v) {
             if (v.empty()) return 0.0;
@@ -428,13 +499,19 @@ OutlierResult rejectOutliers(const HandEyeInput& in, bool eyeInHand, const cv::M
         };
         std::vector<bool> drop(ns, false);
         bool any = false;
+        // 每轮只剔除"超阈最严重"的一个站(按 残差/阈值 归一化取最大), 再重解:
+        // 一次全删会连锁误删 -- 坏站把相邻好站的对残差一起抬高(相邻对模式下尤甚)
+        int worst = -1;
+        double worstScore = 1.0;
         for (int s = 0; s < ns; ++s) {
             const double rs = medOf(rotOf[s]);
             const double ts = medOf(trOf[s]);
-            if (rs > tr2 || ts > tt2) {
-                drop[s] = true;
-                any = true;
-            }
+            const double score = std::max(rs / tr2, ts / tt2);
+            if (score > worstScore) { worstScore = score; worst = s; }
+        }
+        if (worst >= 0) {
+            drop[worst] = true;
+            any = true;
         }
         if (!any) break;
         HandEyeInput in3;
@@ -498,38 +575,20 @@ OutlierResult rejectOutliersFixedRotation(const HandEyeInput& in, bool eyeInHand
         if (!sol.ok) break;
         Eigen::Vector3d t(0, 0, 0);
         for (int r = 0; r < 3; ++r) t(r) = sol.T(r, 3);
-        // 机器人位姿(眼在手外取逆)
-        std::vector<Eigen::Matrix4d> G(ns);
-        for (int i = 0; i < ns; ++i) {
-            G[i] = toE(in2.gripper2base[i]);
-            if (!eyeInHand) G[i] = G[i].inverse().eval();
-        }
-        // 运动对 + 每对平移残差
-        std::vector<std::pair<int, int>> pr;
-        if (allPairs) {
-            for (int i = 0; i < ns; ++i)
-                for (int j = i + 1; j < ns; ++j) pr.emplace_back(i, j);
-        } else {
-            for (int i = 0; i + 1 < ns; ++i) pr.emplace_back(i, i + 1);
-        }
+        // 判定残差同样用全对重算(求解仍按 allPairs), 理由见 fullPairResiduals
+        const PairResiduals pr = fullPairTranslationResiduals(in2, eyeInHand, Rx, t);
+        const int np = (int)pr.transMm.size();
+        if (np <= 0) break;
         std::vector<std::vector<double>> trOf(ns);
-        std::vector<double> allRes;
-        for (const auto& pq : pr) {
-            const Eigen::Matrix4d A = G[pq.first].inverse() * G[pq.second];
-            const Eigen::Matrix4d B = toE(in2.target2cam[pq.first]) * toE(in2.target2cam[pq.second]).inverse();
-            const Eigen::Matrix3d Ra = A.topLeftCorner<3, 3>();
-            const Eigen::Vector3d res = (Ra - Eigen::Matrix3d::Identity()) * t
-                                        - Rx * B.block<3, 1>(0, 3) + A.block<3, 1>(0, 3);
-            const double e = res.norm() * 1000.0;
-            trOf[pq.first].push_back(e);
-            trOf[pq.second].push_back(e);
-            allRes.push_back(e);
+        for (int k = 0; k < np; ++k) {
+            trOf[pr.pi[k]].push_back(pr.transMm[k]);
+            trOf[pr.pj[k]].push_back(pr.transMm[k]);
         }
         double tt2 = threshTransMm;
         if (tt2 <= 0) {
-            std::vector<double> s = allRes;
+            std::vector<double> s = pr.transMm;
             std::sort(s.begin(), s.end());
-            tt2 = std::max(0.2, s[s.size() / 2] * 4);
+            tt2 = std::max(0.2, s[np / 2] * 4);
         }
         auto medOf = [](std::vector<double> v) {
             if (v.empty()) return 0.0;
@@ -538,8 +597,13 @@ OutlierResult rejectOutliersFixedRotation(const HandEyeInput& in, bool eyeInHand
         };
         std::vector<bool> drop(ns, false);
         bool any = false;
-        for (int s = 0; s < ns; ++s)
-            if (medOf(trOf[s]) > tt2) { drop[s] = true; any = true; }
+        int worst = -1;
+        double worstScore = 1.0; // 每轮只删最差的一个(同 rejectOutliers)
+        for (int s = 0; s < ns; ++s) {
+            const double score = medOf(trOf[s]) / tt2;
+            if (score > worstScore) { worstScore = score; worst = s; }
+        }
+        if (worst >= 0) { drop[worst] = true; any = true; }
         if (!any) break;
         HandEyeInput in3;
         std::vector<int> map3;
