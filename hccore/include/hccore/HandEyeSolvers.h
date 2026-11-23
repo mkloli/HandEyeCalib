@@ -127,3 +127,22 @@ struct StationErrorStat {
     std::vector<double> rotDeg;
 };
 HCCORE_API StationErrorStat stationErrors(const HandEyeInput& in, bool eyeInHand, const cv::Matx44d& X);
+
+// 点序自检与纠正(不依赖手眼 X):
+// AX=XB 中 A 与 B 互为共轭, 转角必相等: angle(G_i^-1 G_j) == angle(C_i C_j^-1)。
+// 某站点序错 => C_j 变为 C_j*S(S 为板内对称变换, 见 boardSymmetries), 含该站的所有对转角对不上
+// (方板 90° 错序差约 90°; 180°/镜像在纯平移对上差约 180°)。
+// 逐站比较"保持 / 右乘某个候选"下与其它站的转角一致性(中位数), 显著更好才改; 多轮贪心避免互相带偏。
+// in.target2cam 被就地纠正。
+struct OrderFlipResult {
+    bool ok = false;
+    std::vector<int> flipped;          // 被纠正的站位下标(in 内下标)
+    std::vector<double> costBeforeDeg; // 每站纠正前转角不一致度(中位数, deg)
+    std::vector<double> costAfterDeg;  // 每站纠正后
+    std::vector<int> appliedCand;      // 每站实际施加的候选下标(-1 = 未改; 多候选版填写)
+};
+// 单候选(180° 翻转, 兼容旧接口): 与多候选版同源; 若被改的站过半则整体取反(保持多数站原始点序)
+HCCORE_API OrderFlipResult fixBoardOrderFlips(HandEyeInput& in, bool eyeInHand, const cv::Matx44d& F);
+// 多候选(方板 90°/270°、镜像): 逐站从 candidates 中选, 元素取自 boardSymmetries 的 T
+HCCORE_API OrderFlipResult fixBoardOrderFlips(HandEyeInput& in, bool eyeInHand,
+                                              const std::vector<cv::Matx44d>& candidates);

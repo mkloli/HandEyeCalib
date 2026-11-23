@@ -100,6 +100,8 @@ void SolvePage::solve()
 {
     // 兜底同步: 不依赖导航信号, 求解前把配置页当前 UI 写回工程
     if (m_syncCfg) m_syncCfg();
+    m_obs->clear(); // 本次求解的提示从空开始(点序纠正 + 可观测性拼接显示)
+    bool ratioChecked = false; // 交错板行距比自检每次求解只做一次
     const auto& st = m_proj.stations;
     // 1. 板位姿: 已有 T_cb 则用, 否则现算
     // g2b/t2c/valid 与工程站位一一对应, 再由 pickStations 统一筛选并给出原始下标映射
@@ -142,7 +144,7 @@ void SolvePage::solve()
                                      0, m_proj.cfg.fy, m_proj.cfg.cy,
                                      0, 0, 1);
                     m_proj.intr.dist = (cv::Mat_<double>(5, 1) << m_proj.cfg.k1, m_proj.cfg.k2,
-                                        m_proj.cfg.p1, m_proj.cfg.p2, 0.0);
+                                        m_proj.cfg.p1, m_proj.cfg.p2, m_proj.cfg.k3);
                     m_proj.intr.imageSize = cv::Size(imgW, imgH);
                     m_proj.intr.valid = true;
                     const bool distZero = m_proj.cfg.k1 == 0 && m_proj.cfg.k2 == 0 &&
@@ -150,7 +152,8 @@ void SolvePage::solve()
                     if (distZero && ips.size() >= 5 && imgW > 0) {
                         // 内参已知、畸变未知: 只估畸变(固定 K), 否则板位姿会带系统偏差
                         const double rms = hc::calibrateDistortion(ips, ops, cv::Size(imgW, imgH),
-                                                                  m_proj.intr.K, m_proj.intr);
+                                                                  m_proj.intr.K, m_proj.intr,
+                                                                  !m_proj.cfg.estimateK3);
                         m_health->setText(tr("手动内参 + 自动估畸变, rms=%1px").arg(rms, 0, 'f', 3));
                     } else {
                         m_health->setText(tr("使用手动内参"));
@@ -163,12 +166,52 @@ void SolvePage::solve()
                     }
                     auto per = hc::calibrateIntrinsics(ips, ops, img.size(), m_proj.intr,
                                                        m_proj.cfg.board.type == hc::BoardType::Circles,
-                                                       circleR);
+                                                       circleR, !m_proj.cfg.estimateK3);
+                    if (per.empty()) {
+                        QMessageBox::warning(this, tr("内参标定失败"), tr("标定输入无效(视角不足或点数不匹配)"));
+                        return;
+                    }
                     double mean = 0; for (double e : per) mean += e;
-                    m_health->setText(tr("内参已自动标定, rms=%1px").arg(mean / per.size(), 0, 'f', 3));
+                    m_health->setText(tr("内参已自动标定%2, rms=%1px").arg(mean / per.size(), 0, 'f', 3)
+                                          .arg(m_proj.cfg.estimateK3 ? tr("(含 k3)") : QString()));
                 }
             }
             const auto objPts = hc::boardObjectPoints(m_proj.cfg.board, 0.001);
+            // 交错圆点板行距比自检(只在第一个有效站做一次): 填错 = 板 Y 向尺度错, 后续全部带偏
+            if (m_proj.cfg.board.type == hc::BoardType::Circles && m_proj.cfg.board.asymmetric && !ratioChecked) {
+                ratioChecked = true;
+                std::vector<std::vector<cv::Point2f>> ips;
+                for (const auto& q : m_proj.stations)
+                    if (q.detectOk && !q.excluded) ips.push_back(q.features);
+                // 手动内参(K 可信): 固定 K 逐站 PnP 比 rms, 区分度极高(仿真 0.2 vs 300px)。
+                // 自标定内参: 行距比错会被 fy 吸收(fy/fx 偏离 1), PnP rms 区分不了 -> 改看 fy/fx 并提示
+                hc::RowRatioCheck rc;
+                if (m_proj.cfg.useManualIntr)
+                    rc = hc::checkAsymmetricRowRatio(ips, m_proj.cfg.board, m_proj.intr, true, m_proj.intr.imageSize);
+                const double fyfx = m_proj.intr.K.at<double>(1, 1) / std::max(1e-9, m_proj.intr.K.at<double>(0, 0));
+                if (!m_proj.cfg.useManualIntr && std::abs(fyfx - 1.0) > 0.05) {
+                    m_obs->setText(m_obs->text() +
+                        tr("⚠ 自标定内参 fy/fx = %1 (方形像素应≈1): 交错板「行距比」可能填错(标准为 0.5)\n")
+                            .arg(fyfx, 0, 'f', 3));
+                }
+                if (rc.ok && std::abs(rc.bestRatio - m_proj.cfg.board.rowSpacingRatio) > 1e-9 &&
+                    rc.currentRmsPx > 3.0 * std::max(rc.bestRmsPx, 0.05)) {
+                    const auto btn = QMessageBox::question(this, tr("交错板行距比疑似填错"),
+                        tr("当前「交错行距比」= %1 时重投影 rms = %2 px, 而 %3 时 rms = %4 px。\n"
+                           "OpenCV 标准交错板为 0.5(行内相邻圆距 2s, 行距 s)。\n\n"
+                           "是: 改为 %3 并重新求解; 否: 保持当前值继续。")
+                            .arg(m_proj.cfg.board.rowSpacingRatio, 0, 'f', 3).arg(rc.currentRmsPx, 0, 'f', 2)
+                            .arg(rc.bestRatio, 0, 'f', 3).arg(rc.bestRmsPx, 0, 'f', 2),
+                        QMessageBox::Yes | QMessageBox::No);
+                    if (btn == QMessageBox::Yes) {
+                        m_proj.cfg.board.rowSpacingRatio = rc.bestRatio;
+                        m_proj.intr.valid = false; // 内参若由错误板模型自标定, 一并作废重标
+                        if (m_cfgChanged) m_cfgChanged();
+                        QMetaObject::invokeMethod(this, "solve", Qt::QueuedConnection);
+                        return;
+                    }
+                }
+            }
             if (m_proj.cfg.board.type == hc::BoardType::Circles) {
                 // 圆点板: 偏心透视校正迭代后取位姿(半径必须是圆半径, 不是直径)
                 std::vector<cv::Point2f> corrected;
@@ -242,15 +285,72 @@ void SolvePage::solve()
         return;
     }
 
+    // 2.0 点序自检: 对称板(棋盘格/对称圆点板)若被检出成另一种编号(平面内 90/180/270 度, 或上下/左右镜像),
+    //     板位姿照样拟合得很好(重投影正常), 但整站被绕到板系另一个朝向 -> 手眼静默整体偏一个固定角。
+    //     判据不依赖手眼解: AX=XB 要求 angle(G_i^-1 G_j) == angle(C_i C_j^-1)。
+    //     检出即就地纠正(候选见 hc::boardSymmetries), 并把纠正后的板位姿写回工程站位(第5步平差直接用 T_cb)
+    {
+        const auto syms = hc::boardSymmetries(m_proj.cfg.board, 0.001);
+        if (!syms.empty()) {
+            std::vector<cv::Matx44d> cands;
+            cands.reserve(syms.size());
+            for (const auto& sy : syms) cands.push_back(sy.T);
+            const auto ofr = fixBoardOrderFlips(in, m_proj.cfg.mode == CalibMode::EyeInHand, cands);
+            if (ofr.ok && !ofr.flipped.empty()) {
+                QStringList items;
+                double costBefore = 0, costAfter = 0;
+                for (int k : ofr.flipped) {
+                    const int si = (k >= 0 && k < (int)srcIdx.size()) ? srcIdx[k] : k;
+                    const int ci = (k >= 0 && k < (int)ofr.appliedCand.size()) ? ofr.appliedCand[k] : -1;
+                    const QString what = (ci >= 0 && ci < (int)syms.size())
+                                             ? QString::fromStdString(syms[ci].label)
+                                             : tr("点序与多数站不同");
+                    if (si >= 0 && si < (int)m_proj.stations.size()) {
+                        m_proj.stations[si].T_cb = in.target2cam[k];
+                        if (si < (int)t2c.size()) t2c[si] = in.target2cam[k];
+                    }
+                    items << tr("站%1(%2)").arg(si + 1).arg(what);
+                    if (k >= 0 && k < (int)ofr.costBeforeDeg.size() && ofr.costBeforeDeg[k] > costBefore)
+                        costBefore = ofr.costBeforeDeg[k];
+                }
+                for (double v : ofr.costAfterDeg)
+                    if (v > costAfter) costAfter = v;
+                m_obs->setText(m_obs->text() +
+                    tr("⚠ 点序自检: %1 的检出点序与模型差一次板内变换, 已自动纠正(转角不一致度 %2°→%3°)。"
+                       "不纠正会让手眼整体偏一个固定角。\n")
+                        .arg(items.join(", ")).arg(costBefore, 0, 'f', 1).arg(costAfter, 0, 'f', 1));
+            }
+        }
+    }
+
     // 2. 可观测性
     const auto obs = checkObservability(in);
     QString obsText = tr("可观测性: 覆盖 %1deg, 条件数 %2 — %3")
                           .arg(obs.rotCoverageDeg, 0, 'f', 1).arg(obs.cond, 0, 'f', 1)
                           .arg(QString::fromStdString(obs.advice));
-    if (!obs.ok && !m_proj.cfg.lockRotation) {
+    // 2.1 单轴(SCARA/xyzrz)联动: 数据为单轴但配置是 6DOF 时, 通用 AX=XB 的沿轴平移与绕轴安装角不可观,
+    //     结果"看着收敛"但实际是噪声 -> 主动提示切换单轴模式, 并用数据估计的回转轴预填
+    if (obs.singleAxis && !m_proj.cfg.singleAxis && !m_proj.cfg.lockRotation) {
+        const Eigen::Vector3d ax = obs.dominantAxis;
+        const auto btn = QMessageBox::question(this, tr("检测到单轴机构"),
+            tr("所有站位的旋转轴近似平行(典型 4 轴 SCARA / xyzrz), 通用 6 自由度手眼在该构型下不可解:\n"
+               "沿回转轴的平移、绕轴安装角都不可观, 结果会是噪声。\n\n"
+               "数据估计的回转轴(法兰系): (%1, %2, %3)\n\n"
+               "是: 切换到单轴模式并用该轴求解(沿轴平移取配置页「不可观平移先验」);\n"
+               "否: 仍按 6 自由度求解(不推荐)。")
+                .arg(ax.x(), 0, 'f', 4).arg(ax.y(), 0, 'f', 4).arg(ax.z(), 0, 'f', 4),
+            QMessageBox::Yes | QMessageBox::No);
+        if (btn == QMessageBox::Yes) {
+            m_proj.cfg.singleAxis = true;
+            for (int k = 0; k < 3; ++k) m_proj.cfg.axisDir[k] = ax[k];
+            if (m_cfgChanged) m_cfgChanged(); // 回填配置页 UI, 否则下次同步会把旧值写回
+            obsText += tr("\n→ 已自动切换为单轴模式, 回转轴取数据估计值");
+        }
+    }
+    if (!obs.ok && !obs.singleAxis && !m_proj.cfg.lockRotation && !m_proj.cfg.singleAxis) {
         obsText += tr("\n⚠ 旋转轴退化: 该构型下手眼旋转不可观, 建议在第2步勾选「锁定相机安装旋转, 只解平移」(4 轴 SCARA 等)");
     }
-    m_obs->setText(obsText);
+    m_obs->setText(m_obs->text().isEmpty() ? obsText : m_obs->text() + "\n" + obsText);
 
     // 2.5 位姿-图像错位自检(现场最常见人为错误; 错位时静默出错不报错)
     const auto align = checkPoseAlignment(in, m_proj.cfg.mode == CalibMode::EyeInHand,

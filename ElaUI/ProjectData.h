@@ -29,6 +29,9 @@ struct AppConfig {
     bool autoRefine = true;    // 求解后自动鲁棒平差(关掉则第4步给纯闭式解)
     // 手动内参(2D): 工业相机通常有 SDK 给的内参, 自标定会因视角单调给出假各向异性
     bool useManualIntr = false;
+    // 估计 k3(广角/鱼眼前的大畸变镜头): 默认关 = 固定 k3=0, 普通工业镜头 + 少视角时 k3 易与 k1/k2 耦合过拟合
+    bool estimateK3 = false;
+    double k3 = 0.0;           // 手动内参的 k3 (仅 estimateK3 或已知 5 参数畸变时使用)
     double fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0;
     bool cloudUnitMm = true;   // 3D 点云单位(mm; 内部统一转米)
     double k1 = 0.0, k2 = 0.0, p1 = 0.0, p2 = 0.0;   // 畸变; 全 0 时若勾选手动内参则自动估

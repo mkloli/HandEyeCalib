@@ -10,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QStringList>
 #include <QApplication>
 #include <vector>
 
@@ -95,11 +96,15 @@ void RefinePage::jointRefine()
         QMessageBox::information(this, tr("提示"), tr("3D 结构光路径无内参环节, 联合 BA 收益小, 不建议使用"));
         return;
     }
-    if (m_proj.cfg.lockRotation) {
-        QMessageBox::warning(this, tr("不适用"),
-            tr("联合 BA 是全 6 自由度优化, 少轴/平面标定(锁定旋转)下不可观分量会被优化成垃圾值。\n"
-               "请使用上方的「平差与粗差剔除」(已适配锁定旋转模式)。"));
-        return;
+    // 少轴机构: 不可观分量必须在 BA 里锁定, 否则会被噪声/正则驱动成任意值。
+    // 锁定旋转 -> 手眼旋转保持工程里的安装旋转(RPY); 单轴 / 锁定旋转 -> 沿回转轴的平移取先验。
+    hc::JointBaOptions baOpt;
+    baOpt.optimizeIntr = m_baIntrChk->isChecked();
+    baOpt.cauchyParam = 0.0;
+    if (m_proj.cfg.lockRotation) baOpt.lockHandEyeRotation = true;
+    if (m_proj.cfg.singleAxis || m_proj.cfg.lockRotation) {
+        const Eigen::Vector3d ax(m_proj.cfg.axisDir[0], m_proj.cfg.axisDir[1], m_proj.cfg.axisDir[2]);
+        if (ax.norm() > 1e-9) baOpt.lockedTransDirs = { ax.normalized() };
     }
     // 收集数据(跳过被剔除站位)
     std::vector<cv::Matx44d> g2b;
@@ -116,8 +121,7 @@ void RefinePage::jointRefine()
     const auto objPts = hc::boardObjectPoints(m_proj.cfg.board, 0.001);
     QApplication::setOverrideCursor(Qt::WaitCursor);
     const auto ba = hc::jointBundleAdjust(m_proj.intr, toC(m_proj.handEye), g2b, imgPts, objPts,
-                                          m_proj.cfg.mode == CalibMode::EyeInHand,
-                                          m_baIntrChk->isChecked(), 0.0);
+                                          m_proj.cfg.mode == CalibMode::EyeInHand, baOpt);
     QApplication::restoreOverrideCursor();
     if (!ba.ok) {
         QMessageBox::warning(this, tr("联合 BA 失败"), QString::fromStdString(ba.error));
@@ -130,15 +134,27 @@ void RefinePage::jointRefine()
         m_proj.intr.K = ba.K.clone();
         m_proj.intr.dist = ba.dist.clone();
     }
-    const double dRms = ba.rmsBefore - ba.rmsAfter;
-    m_baSummary->setText(tr("联合 BA 完成: 重投影 rms %1 -> %2 px (降  %3%%), 迭代  %4  次%5\n机器人位姿修正: 平移 rms %6mm (最大 %7mm), 旋转最大 %8deg")
+    // rms 是普通最小二乘口径, 优化目标是 Cauchy cost(且板位姿是自由量), 直接算"降 X%"会出负数
+    const double dRmsPct = ba.rmsBefore > 1e-9 ? (ba.rmsBefore - ba.rmsAfter) / ba.rmsBefore * 100.0 : 0.0;
+    const QString rmsPct = (dRmsPct >= 0 ? QStringLiteral("+") : "") + QString::number(dRmsPct, 'f', 1) + "%";
+    QString lockTxt;
+    if (ba.handEyeRotLocked || ba.nLockedTransDirs > 0) {
+        QStringList locks;
+        if (ba.handEyeRotLocked) locks << tr("旋转锁定(取安装 RPY)");
+        if (ba.nLockedTransDirs > 0) locks << tr("%1 个平移方向锁定(取先验)").arg(ba.nLockedTransDirs);
+        lockTxt = tr(" | 手眼: ") + locks.join(tr(", "));
+    }
+    m_baSummary->setText(tr("联合 BA 完成: 重投影 rms %1 -> %2 px (%3%4), 迭代 %5 次%6\n机器人位姿修正: 平移 rms %7mm (最大 %8mm), 旋转最大 %9deg")
                               .arg(ba.rmsBefore, 0, 'f', 3).arg(ba.rmsAfter, 0, 'f', 3)
-                              .arg(dRms / std::max(1e-9, ba.rmsBefore) * 100, 0, 'f', 1)
+                              .arg(rmsPct)
+                              .arg(dRmsPct < 0 ? QString() : tr(", rms 为最小二乘口径, 优化目标是 Cauchy cost"))
                               .arg(ba.nIter)
                               .arg(m_baIntrChk->isChecked() ? tr(", 内参已同步更新") : QString())
                               .arg(ba.dGrmsTransMm, 0, 'f', 3)
                               .arg(ba.dGmaxTransMm, 0, 'f', 3)
-                              .arg(ba.dGmaxRotDeg, 0, 'f', 4));
+                              .arg(ba.dGmaxRotDeg, 0, 'f', 4)
+                          + tr(" | 参数 %1 个").arg(ba.nParam)
+                          + tr(", 耗时 %1 s").arg(ba.timeMs / 1000.0, 0, 'f', 2) + lockTxt);
     // 逐站误差(BA 后用新 X 与工程里的板位姿算, 与原标定软件"数据误差"同口径)
     {
         HandEyeInput seIn;
@@ -224,7 +240,8 @@ void RefinePage::refine()
                            .arg(rep.rmsRotDeg, 0, 'f', 4)
                            .arg(rep.rmsTransMm, 0, 'f', 3)
                            .arg(rep.nIter)
-                           + (m_proj.cfg.lockRotation ? tr(" | 锁定旋转模式(平移残差)") : QString()));
+                           + (m_proj.cfg.lockRotation ? tr(" | 锁定旋转模式(平移残差)")
+                              : m_proj.cfg.singleAxis ? tr(" | 单轴模式(旋转固定为第4步解, 平移残差)") : QString()));
     // 逐站误差: 与原标定软件"数据误差"同口径, 平差后即可读
     {
         const auto se = stationErrors(in, eyeInHand, toC(m_proj.handEye));

@@ -312,6 +312,99 @@ HandEyeReport solveHandEye(const HandEyeInput& in, bool eyeInHand, bool allPairs
     return rep;
 }
 
+static OrderFlipResult fixOrderFlipsImpl(HandEyeInput& in, bool eyeInHand,
+                                         const std::vector<cv::Matx44d>& cands, bool majorityInvert)
+{
+    OrderFlipResult res;
+    const int N = (int)in.gripper2base.size();
+    if (N < 3 || (int)in.target2cam.size() != N || cands.empty()) return res;
+    std::vector<Eigen::Matrix4d> Ms(cands.size());
+    for (size_t k = 0; k < cands.size(); ++k) Ms[k] = toEigen(cands[k]);
+    std::vector<Eigen::Matrix4d> G(N), C(N), Cinit(N);
+    for (int i = 0; i < N; ++i) {
+        G[i] = toEigen(in.gripper2base[i]);
+        if (!eyeInHand) G[i] = G[i].inverse().eval();
+        C[i] = toEigen(in.target2cam[i]);
+        Cinit[i] = C[i];
+    }
+    // 机器人侧相对转角(deg), 与点序无关
+    std::vector<std::vector<double>> angA(N, std::vector<double>(N, 0));
+    for (int i = 0; i < N; ++i)
+        for (int j = i + 1; j < N; ++j)
+            angA[i][j] = angA[j][i] = rotAngleDeg((G[i].inverse() * G[j]).topLeftCorner<3, 3>());
+    // 站 s 取 Cs 时与其它站的转角不一致度中位数
+    auto stationCost = [&](int s, const Eigen::Matrix4d& Cs) {
+        std::vector<double> d;
+        d.reserve(N - 1);
+        for (int j = 0; j < N; ++j) {
+            if (j == s) continue;
+            const double angB = rotAngleDeg((Cs * C[j].inverse()).topLeftCorner<3, 3>());
+            d.push_back(std::abs(angA[s][j] - angB));
+        }
+        std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+        return d[d.size() / 2];
+    };
+    res.costBeforeDeg.resize(N);
+    for (int s = 0; s < N; ++s) res.costBeforeDeg[s] = stationCost(s, C[s]);
+    // 贪心多轮: 每轮改收益最大的一站(纠正一站后其它站的代价随之改善, 避免一次性误判)
+    for (int round = 0; round <= N; ++round) {
+        int bestS = -1, bestK = -1;
+        double bestGain = 0;
+        for (int s = 0; s < N; ++s) {
+            const double c0 = stationCost(s, C[s]);
+            for (int k = 0; k < (int)Ms.size(); ++k) {
+                const double c1 = stationCost(s, Eigen::Matrix4d(C[s] * Ms[k]));
+                // 显著更好才改: 改后代价 < 1/3 且绝对改善 > 2°
+                if (c1 < c0 / 3.0 && c0 - c1 > 2.0 && c0 - c1 > bestGain) {
+                    bestGain = c0 - c1; bestS = s; bestK = k;
+                }
+            }
+        }
+        if (bestS < 0) break;
+        C[bestS] = (C[bestS] * Ms[bestK]).eval();
+    }
+    // 净变换 = Cinit^-1 * C(右乘累积): 用来报告每站实际施了哪个候选
+    std::vector<int> net(N, -1);
+    for (int i = 0; i < N; ++i) {
+        const Eigen::Matrix4d acc = Cinit[i].inverse() * C[i];
+        for (int k = 0; k < (int)Ms.size(); ++k)
+            if ((acc - Ms[k]).norm() < 1e-6) { net[i] = k; break; }
+    }
+    if (majorityInvert) {
+        const int nCh = (int)std::count_if(net.begin(), net.end(), [](int v) { return v >= 0; });
+        // 过半站被改(单候选取反自身): 说明多数站原本是"另一种"点序, 整体取反保持多数站原样
+        // 两种口径只差一次共同板内变换(= 板系定义不同), 对手眼等价
+        if (2 * nCh > N)
+            for (int i = 0; i < N; ++i) {
+                C[i] = (C[i] * Ms[0]).eval();
+                net[i] = (net[i] >= 0) ? -1 : 0;
+            }
+    }
+    res.costAfterDeg.resize(N);
+    res.appliedCand.assign(N, -1);
+    for (int i = 0; i < N; ++i) {
+        res.costAfterDeg[i] = stationCost(i, C[i]);
+        if (net[i] < 0) continue;
+        res.appliedCand[i] = net[i];
+        res.flipped.push_back(i);
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) in.target2cam[i](r, c) = C[i](r, c);
+    }
+    res.ok = true;
+    return res;
+}
+
+OrderFlipResult fixBoardOrderFlips(HandEyeInput& in, bool eyeInHand, const cv::Matx44d& F)
+{
+    return fixOrderFlipsImpl(in, eyeInHand, std::vector<cv::Matx44d>{ F }, true);
+}
+
+OrderFlipResult fixBoardOrderFlips(HandEyeInput& in, bool eyeInHand,
+                                   const std::vector<cv::Matx44d>& candidates)
+{
+    return fixOrderFlipsImpl(in, eyeInHand, candidates, false);
+}
+
 HandEyeInput pickStations(const std::vector<cv::Matx44d>& gripper2base,
                           const std::vector<cv::Matx44d>& target2cam,
                           const std::vector<bool>& valid,

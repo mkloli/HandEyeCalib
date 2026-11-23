@@ -81,6 +81,8 @@ bool saveProject(const CalibProject& proj, const QString& path)
     for (int i = 0; i < 3; ++i) root[QString("axisDir%1").arg(i)] = proj.cfg.axisDir[i];
     root["unitMm"] = proj.cfg.lengthUnitMm;
     root["useManualIntr"] = proj.cfg.useManualIntr;
+    root["estimateK3"] = proj.cfg.estimateK3;
+    root["intrK3"] = proj.cfg.k3;
     root["intrFx"] = proj.cfg.fx;
     root["intrFy"] = proj.cfg.fy;
     root["intrCx"] = proj.cfg.cx;
@@ -156,7 +158,8 @@ bool loadProject(CalibProject& proj, const QString& path, QString* err)
     proj.cfg.board.rows = root["boardRows"].toInt(6);
     proj.cfg.board.spacing = root["boardSpacing"].toDouble(20);
     proj.cfg.board.circleDiameter = root["boardCircleDia"].toDouble(5);
-    proj.cfg.board.rowSpacingRatio = root["boardRowRatio"].toDouble(1.0);
+    // 旧工程有此键则原样读取(不静默改值, 求解时自检会提示); 无此键按 OpenCV 标准 0.5
+    proj.cfg.board.rowSpacingRatio = root["boardRowRatio"].toDouble(0.5);
     proj.cfg.board.blobMinArea = root["blobMinArea"].toDouble(50);
     proj.cfg.board.blobMaxArea = root["blobMaxArea"].toDouble(5000);
     proj.cfg.board.blobMinCircularity = root["blobMinCircularity"].toDouble(0.8);
@@ -178,6 +181,8 @@ bool loadProject(CalibProject& proj, const QString& path, QString* err)
     }
     proj.cfg.lengthUnitMm = root["unitMm"].toBool(true);
     proj.cfg.useManualIntr = root["useManualIntr"].toBool(false);
+    proj.cfg.estimateK3 = root["estimateK3"].toBool(false);   // 旧工程无此键 -> 固定 k3
+    proj.cfg.k3 = root["intrK3"].toDouble(0.0);
     proj.cfg.fx = root["intrFx"].toDouble(0);
     proj.cfg.fy = root["intrFy"].toDouble(0);
     proj.cfg.cx = root["intrCx"].toDouble(0);
@@ -250,6 +255,25 @@ bool exportReport(const CalibProject& proj, const QString& htmlPath)
        << "<tr><td>标定板</td><td>" << (proj.cfg.board.type == hc::BoardType::Chessboard ? "棋盘格" : "圆点阵")
        << " " << proj.cfg.board.cols << "x" << proj.cfg.board.rows << " @ " << proj.cfg.board.spacing << unit << "</td></tr>"
        << "<tr><td>站位数</td><td>" << (int)proj.stations.size() << "</td></tr></table>";
+    // 少轴模式: 标注不可观分量来源, 避免把先验当成标定结果使用
+    if (proj.cfg.singleAxis || proj.cfg.lockRotation) {
+        Eigen::Vector3d ax(proj.cfg.axisDir[0], proj.cfg.axisDir[1], proj.cfg.axisDir[2]);
+        if (!(ax.norm() > 1e-9)) ax = Eigen::Vector3d::UnitZ();
+        ax.normalize();
+        const Eigen::Vector3d pt(proj.cfg.mountPriorTMm[0], proj.cfg.mountPriorTMm[1], proj.cfg.mountPriorTMm[2]);
+        const double tAxisMm = pt.dot(ax);
+        ts << "<h2>少轴标定说明</h2><p style='color:#b35900'>"
+           << (proj.cfg.singleAxis ? "单轴模式" : "锁定旋转模式")
+           << ": 沿回转轴 (" << QString::number(ax.x(), 'f', 3) << ", " << QString::number(ax.y(), 'f', 3)
+           << ", " << QString::number(ax.z(), 'f', 3) << ") 的平移分量在该机构下不可观, 取自配置先验 "
+           << QString::number(tAxisMm, 'f', 3) << " mm, 不是标定结果";
+        if (std::abs(tAxisMm) < 1e-9) ts << " (先验为 0, 该分量无物理意义)";
+        if (proj.cfg.lockRotation)
+            ts << "; 手眼旋转取配置的安装 RPY (" << QString::number(proj.cfg.mountRpyDeg[0], 'f', 3) << ", "
+               << QString::number(proj.cfg.mountRpyDeg[1], 'f', 3) << ", "
+               << QString::number(proj.cfg.mountRpyDeg[2], 'f', 3) << ") deg";
+        ts << "。</p>";
+    }
     if (proj.intr.valid) {
         ts << "<h2>相机内参</h2><table><tr>";
         for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) ts << "<td>" << QString::number(proj.intr.K.at<double>(r, c), 'f', 3) << "</td>";

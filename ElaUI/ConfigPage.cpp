@@ -48,10 +48,10 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
     m_circleDia = new ElaDoubleSpinBox; m_circleDia->setRange(0.1, 100); m_circleDia->setValue(5); m_circleDia->setSuffix(" mm");
     m_circleDia->setEnabled(false);
     m_rowRatio = new ElaDoubleSpinBox; m_rowRatio->setRange(0.05, 4.0); m_rowRatio->setDecimals(3);
-    m_rowRatio->setSingleStep(0.05); m_rowRatio->setValue(1.0);
-    m_rowRatio->setToolTip(tr("交错圆点板专用: 行距 / 行内间距。\n"
-                              "OpenCV 惯例为 1.0; 实测板(如连杆 cab)行距是行内间距的一半, 填 0.5。\n"
-                              "填错会让内参各向异性、手眼整体跑偏。"));
+    m_rowRatio->setSingleStep(0.05); m_rowRatio->setValue(0.5);
+    m_rowRatio->setToolTip(tr("交错圆点板专用: 行距 / 行内间距 (「格边长/圆心距」= 同一行相邻圆心距)。\n"
+                              "OpenCV 标准交错板 (acircles_pattern) 为 0.5: 行内相邻圆距 2s, 相邻两行竖直距 s。\n"
+                              "填错会让板 Y 向尺度错, 内参各向异性、手眼平移系统偏差; 求解时会自动比对 0.5 / 1.0 并提示。"));
     m_rowRatio->setEnabled(false);
     fBoard->addRow(tr("板型:"), m_boardType);
     fBoard->addRow(tr("每行特征数:"), m_cols);
@@ -211,9 +211,24 @@ ConfigPage::ConfigPage(CalibProject& proj, QWidget* parent)
         distL->addWidget(m_dist[i], 0, i * 2 + 1);
     }
     fIntr->addRow(tr("畸变:"), distW);
+    // k3: 手动内参时可填已知值; "估计 k3" 控制自动标定/自动估畸变时是否放开 k3
+    m_k3 = new ElaDoubleSpinBox;
+    m_k3->setRange(-100.0, 100.0);
+    m_k3->setDecimals(6);
+    m_k3->setSingleStep(0.001);
+    m_k3->setValue(0.0);
+    m_k3->setToolTip(tr("径向畸变 k3 (OpenCV 5 参数模型第 5 项)。相机 SDK 给出 5 参数畸变时填入"));
+    fIntr->addRow(tr("k3:"), m_k3);
+    m_estK3Chk = new ElaCheckBox(tr("估计 k3 (广角 / 大畸变镜头)"));
+    m_estK3Chk->setToolTip(tr("默认不勾选: 固定 k3, 只估 k1/k2/p1/p2。\n"
+                              "普通工业镜头(视场 < 约 60°)在视角不多时 k3 会与 k1/k2 互相抵消, 边缘误差反而放大。\n"
+                              "广角或畸变明显(边缘直线明显弯曲)的镜头再勾选, 且建议 ≥15 个覆盖到图像边角的视角。"));
+    fIntr->addRow(m_estK3Chk);
     for (int i = 0; i < 4; ++i) { m_intr[i]->setEnabled(false); m_dist[i]->setEnabled(false); }
+    m_k3->setEnabled(false);
     connect(m_useIntr, &ElaCheckBox::toggled, this, [this](bool on) {
         for (int i = 0; i < 4; ++i) { m_intr[i]->setEnabled(on); m_dist[i]->setEnabled(on); }
+        m_k3->setEnabled(on);
     });
 
     root->addWidget(gMode);
@@ -264,6 +279,8 @@ void ConfigPage::saveToProject()
     c.useAllPairs = m_allPairsChk ? m_allPairsChk->isChecked() : true;
     c.autoRefine = m_autoRefineChk ? m_autoRefineChk->isChecked() : true;
     c.useManualIntr = m_useIntr && m_useIntr->isChecked();
+    c.estimateK3 = m_estK3Chk && m_estK3Chk->isChecked();
+    if (m_k3) c.k3 = m_k3->value();
     if (m_useIntr) {
         c.fx = m_intr[0]->value(); c.fy = m_intr[1]->value();
         c.cx = m_intr[2]->value(); c.cy = m_intr[3]->value();
@@ -283,7 +300,7 @@ void ConfigPage::loadFromProject()
     m_rows->setValue(c.board.rows);
     m_spacing->setValue(c.board.spacing);
     m_circleDia->setValue(c.board.circleDiameter);
-    if (m_rowRatio) m_rowRatio->setValue(c.board.rowSpacingRatio > 0 ? c.board.rowSpacingRatio : 1.0);
+    if (m_rowRatio) m_rowRatio->setValue(c.board.rowSpacingRatio > 0 ? c.board.rowSpacingRatio : 0.5);
     for (int i = 0; i < 6 && i < (int)m_axes.size(); ++i)
         m_axes[i]->setChecked(i < 6 ? c.activeAxes[i] : true);
     int pt;
@@ -299,6 +316,8 @@ void ConfigPage::loadFromProject()
     m_unit->setCurrentIndex(c.lengthUnitMm ? 0 : 1);
     m_lockRotChk->setChecked(c.lockRotation);
     if (m_autoRefineChk) m_autoRefineChk->setChecked(c.autoRefine);
+    if (m_estK3Chk) m_estK3Chk->setChecked(c.estimateK3);
+    if (m_k3) { m_k3->setValue(c.k3); m_k3->setEnabled(c.useManualIntr); }
     if (m_useIntr) {
         m_useIntr->setChecked(c.useManualIntr);
         m_intr[0]->setValue(c.fx); m_intr[1]->setValue(c.fy);

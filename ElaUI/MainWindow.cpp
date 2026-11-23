@@ -56,6 +56,7 @@ MainWindow::MainWindow(QWidget* parent)
     const auto sync = [this]() { m_configPage->saveToProject(); };
     m_dataPage->setSyncHook(sync);
     m_solvePage->setSyncHook(sync);
+    m_solvePage->setConfigChangedHook([this]() { m_configPage->loadFromProject(); });
     m_refinePage->setSyncHook(sync);
     m_reportPage->setSyncHook(sync);
 

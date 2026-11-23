@@ -35,6 +35,8 @@ private:
     ElaDoubleSpinBox* m_circleDia = nullptr;
     ElaDoubleSpinBox* m_rowRatio = nullptr;   // 交错板行距比
     ElaCheckBox* m_useIntr = nullptr;
+    ElaCheckBox* m_estK3Chk = nullptr;        // 估计 k3 (广角镜头)
+    ElaDoubleSpinBox* m_k3 = nullptr;          // 手动内参 k3
     ElaDoubleSpinBox* m_intr[4] = { nullptr, nullptr, nullptr, nullptr };   // fx fy cx cy
     ElaDoubleSpinBox* m_dist[4] = { nullptr, nullptr, nullptr, nullptr };   // k1 k2 p1 p2
     ElaComboBox* m_poseType = nullptr;

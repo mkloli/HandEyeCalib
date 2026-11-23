@@ -1,85 +1,78 @@
-﻿#define _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES
 #include <hccore/JointBA.h>
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
+#include <Eigen/Sparse>
 #include <opencv2/calib3d.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <numeric>
+#include <string>
 
 namespace hc {
 
 namespace {
 
-Eigen::Matrix3d skeww(const Eigen::Vector3d& v)
-{
-    Eigen::Matrix3d m;
-    m << 0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0;
-    return m;
-}
-
 Eigen::Matrix4d toE(const cv::Matx44d& m)
 {
     Eigen::Matrix4d e;
     for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 4; ++c)
-            e(r, c) = m(r, c);
+        for (int c = 0; c < 4; ++c) e(r, c) = m(r, c);
     return e;
 }
 cv::Matx44d toC(const Eigen::Matrix4d& e)
 {
     cv::Matx44d m;
     for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 4; ++c)
-            m(r, c) = e(r, c);
+        for (int c = 0; c < 4; ++c) m(r, c) = e(r, c);
     return m;
 }
 
-struct BaParams {
-    // 手眼
-    Eigen::Matrix4d X;
-    // 内参: fx fy cx cy k1 k2 p1 p2 (8 个可优化, k3 固定参与投影)
-    double fx, fy, cx, cy, k1, k2, p1, p2, k3;
-    // 每站板位姿 (cam->board)
-    std::vector<Eigen::Matrix4d> boards;
-    // 每站机器人位姿小修正 dG (左乘在 G 上, 平移 mm/旋转 deg 量纲在残差处统一):
-    // 机器人重复定位误差 ±0.1mm 级, 不建模会被 BA 吸收进手眼/内参 -- M3
-    std::vector<Eigen::Matrix4d> dG;
-    bool optIntr;
-};
-
-// 投影: 板系点 -> 像素 (带畸变)
-Eigen::Vector2d project(const BaParams& P, int s, const Eigen::Vector3d& pb)
+Eigen::Matrix3d expSO3(const Eigen::Vector3d& w)
 {
-    const Eigen::Matrix4d& T = P.boards[s];
-    Eigen::Vector3d pc(
-        T(0, 0) * pb[0] + T(0, 1) * pb[1] + T(0, 2) * pb[2] + T(0, 3),
-        T(1, 0) * pb[0] + T(1, 1) * pb[1] + T(1, 2) * pb[2] + T(1, 3),
-        T(2, 0) * pb[0] + T(2, 1) * pb[1] + T(2, 2) * pb[2] + T(2, 3));
-    const double x = pc[0] / pc[2], y = pc[1] / pc[2];
-    const double r2 = x * x + y * y;
-    const double radial = 1 + P.k1 * r2 + P.k2 * r2 * r2 + P.k3 * r2 * r2 * r2;
-    const double dx = x * radial + 2 * P.p1 * x * y + P.p2 * (r2 + 2 * x * x);
-    const double dy = y * radial + P.p1 * (r2 + 2 * y * y) + 2 * P.p2 * x * y;
-    return { P.fx * dx + P.cx, P.fy * dy + P.cy };
+    const double a = w.norm();
+    return a < 1e-15 ? Eigen::Matrix3d::Identity() : Eigen::AngleAxisd(a, w / a).toRotationMatrix();
+}
+Eigen::Vector3d logSO3(const Eigen::Matrix3d& R)
+{
+    const Eigen::AngleAxisd aa(R);
+    return aa.angle() * aa.axis();
+}
+// 位姿增量: 平移加法, 旋转左乘 Exp(dw) (与旧实现一致)
+void applyPose(Eigen::Matrix4d& T, const Eigen::Vector3d& dt, const Eigen::Vector3d& dw)
+{
+    T.block<3, 1>(0, 3) += dt;
+    T.topLeftCorner<3, 3>() = (expSO3(dw) * T.topLeftCorner<3, 3>()).eval();
+}
+Eigen::Matrix4d invRigid(const Eigen::Matrix4d& T)
+{
+    Eigen::Matrix4d I = Eigen::Matrix4d::Identity();
+    const Eigen::Matrix3d Rt = T.topLeftCorner<3, 3>().transpose();
+    I.topLeftCorner<3, 3>() = Rt;
+    I.block<3, 1>(0, 3) = -Rt * T.block<3, 1>(0, 3);
+    return I;
 }
 
-// 手眼约束残差(与 Refiner 同型): AX=XB, 每对 6 维 (rot deg + trans mm)
-Eigen::Matrix<double, 6, 1> handEyeResid(const Eigen::Matrix4d& X,
-                                         const Eigen::Matrix4d& A, const Eigen::Matrix4d& B)
+struct BaParams {
+    Eigen::Matrix4d X;                 // 手眼
+    double ip[9];                      // fx fy cx cy k1 k2 p1 p2 k3 (前 8 个可优化)
+    std::vector<Eigen::Matrix4d> boards; // 每站 cam->board
+    // 每站机器人位姿小修正 dG (左乘在 G 上): 机器人重复定位误差 ±0.1mm 级, 不建模会被吸收进手眼/内参 -- M3
+    std::vector<Eigen::Matrix4d> dG;
+};
+
+// 投影: 板系点 -> 像素 (带畸变, 含 k3)
+Eigen::Vector2d projectPt(const double* ip, const Eigen::Matrix4d& T, const Eigen::Vector3d& pb)
 {
-    const Eigen::Matrix3d Ra = A.topLeftCorner<3, 3>();
-    const Eigen::Matrix3d Rb = B.topLeftCorner<3, 3>();
-    const Eigen::Matrix3d R = X.topLeftCorner<3, 3>();
-    const Eigen::Vector3d t = X.block<3, 1>(0, 3);
-    Eigen::Matrix3d Elog = Rb.transpose() * R.transpose() * Ra * R;
-    Eigen::AngleAxisd aa(Elog);
-    Eigen::Matrix<double, 6, 1> r;
-    r.segment<3>(0) = aa.angle() * aa.axis() * 180.0 / M_PI;
-    r.segment<3>(3) = ((Ra - Eigen::Matrix3d::Identity()) * t - R * B.block<3, 1>(0, 3)
-                       + A.block<3, 1>(0, 3)) * 1000.0;
-    return r;
+    const Eigen::Vector3d pc = T.topLeftCorner<3, 3>() * pb + T.block<3, 1>(0, 3);
+    if (pc[2] < 1e-6) return { 1e6, 1e6 }; // 点在相机后方/贴近光心: 大残差, 不做除零/镜像投影
+    const double x = pc[0] / pc[2], y = pc[1] / pc[2];
+    const double r2 = x * x + y * y;
+    const double radial = 1 + ip[4] * r2 + ip[5] * r2 * r2 + ip[8] * r2 * r2 * r2;
+    const double dx = x * radial + 2 * ip[6] * x * y + ip[7] * (r2 + 2 * x * x);
+    const double dy = y * radial + ip[6] * (r2 + 2 * y * y) + 2 * ip[7] * x * y;
+    return { ip[0] * dx + ip[2], ip[1] * dy + ip[3] };
 }
 
 } // namespace
@@ -90,9 +83,9 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
                                 const std::vector<std::vector<cv::Point2f>>& imagePoints,
                                 const std::vector<cv::Point3f>& boardPts,
                                 bool eyeInHand,
-                                bool optimizeIntr,
-                                double cauchyParam)
+                                const JointBaOptions& opt)
 {
+    const auto tStart = std::chrono::steady_clock::now();
     JointBaResult out;
     const int N = (int)gripper2base.size();
     if (N < 3 || (int)imagePoints.size() != N) {
@@ -103,248 +96,288 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
         out.error = "需要内参初值";
         return out;
     }
+    for (int s = 0; s < N; ++s)
+        if (imagePoints[s].empty() || imagePoints[s].size() > boardPts.size()) {
+            out.error = "站位 " + std::to_string(s + 1) + " 特征点数与标定板点数不匹配";
+            return out;
+        }
 
     // ---- 初值 ----
     BaParams P;
     P.X = toE(X0);
-    P.fx = intr.K.at<double>(0, 0);
-    P.fy = intr.K.at<double>(1, 1);
-    P.cx = intr.K.at<double>(0, 2);
-    P.cy = intr.K.at<double>(1, 2);
-    P.k1 = intr.dist.total() > 0 ? intr.dist.at<double>(0) : 0;
-    P.k2 = intr.dist.total() > 1 ? intr.dist.at<double>(1) : 0;
-    P.p1 = intr.dist.total() > 2 ? intr.dist.at<double>(2) : 0;
-    P.p2 = intr.dist.total() > 3 ? intr.dist.at<double>(3) : 0;
-    P.k3 = intr.dist.total() > 4 ? intr.dist.at<double>(4) : 0;
-    P.optIntr = optimizeIntr && N >= 10; // 站位少时内参病态, 强制关
+    P.ip[0] = intr.K.at<double>(0, 0);
+    P.ip[1] = intr.K.at<double>(1, 1);
+    P.ip[2] = intr.K.at<double>(0, 2);
+    P.ip[3] = intr.K.at<double>(1, 2);
+    for (int k = 0; k < 5; ++k) // k1 k2 p1 p2 k3
+        P.ip[4 + k] = (int)intr.dist.total() > k ? intr.dist.at<double>(k) : 0.0;
+    const bool optIntr = opt.optimizeIntr && N >= 10; // 站位少时内参病态, 强制关
     P.dG.assign(N, Eigen::Matrix4d::Identity());
-    Intrinsics tmp = intr;
-    // 每站板位姿初值: PnP
     P.boards.resize(N);
     out.boards.resize(N);
+    Intrinsics tmp = intr;
     for (int s = 0; s < N; ++s) {
-        if (!solveBoardPose(imagePoints[s], boardPts, tmp, out.boards[s]))
-            return { false, "站位 " + std::to_string(s + 1) + " PnP 初值失败" };
+        const std::vector<cv::Point3f> objS(boardPts.begin(), boardPts.begin() + imagePoints[s].size());
+        if (!solveBoardPose(imagePoints[s], objS, tmp, out.boards[s])) {
+            out.error = "站位 " + std::to_string(s + 1) + " PnP 初值失败";
+            return out;
+        }
         P.boards[s] = toE(out.boards[s]);
     }
-
-    const auto bpts = [&boardPts](int j) {
+    const auto bpt = [&boardPts](int j) {
         return Eigen::Vector3d(boardPts[j].x, boardPts[j].y, boardPts[j].z);
     };
-    // 机器人增量对 (AX=XB 用)
-    std::vector<Eigen::Matrix4d> G(N), A(N - 1), B(N - 1);
+    // 机器人位姿(眼在手外取逆, 与 AX=XB 主流程同构)
+    std::vector<Eigen::Matrix4d> G(N);
     for (int i = 0; i < N; ++i) {
         G[i] = toE(gripper2base[i]);
-        if (!eyeInHand) G[i] = G[i].inverse().eval();
+        if (!eyeInHand) G[i] = invRigid(G[i]);
     }
-    for (int i = 0; i < N - 1; ++i) {
-        A[i] = G[i].inverse() * G[i + 1];
-        // B_i = C_i-1 * C_i^-1, C 由手眼约束推出: board_base = G_i * X_handEye... 用当前板位姿链:
-        // EiH: cam_i = G_i^-1 * (board_world 固定) => C_i = G_i^-1 * Cw (Cw=世界板位姿)
-        // 推 B: B_i = C_i-1 * C_i^-1 = (G_i-1^-1 Cw)(Cw^-1 G_i) = G_i-1^-1 G_i = A_i (无手眼!)
-        // 正确链: 手眼约束下板位姿与机器人位姿的关系:
-        //   EiH: board 系点在世界系投影不变 => G_i * X * boardCam_i = const
-        //   => X * boardCam_i = G_i^-1 * const = (手眼把 cam 变换到 flange, board 世界位姿固定)
-        // 用参数化直接约束: X * P.boards[i] = G_i^-1 * W  (W=世界板位姿, 常量)
-        // 消去 W: X * B_0 = G_0^-1 W, 对任意 i: X*B_i 与 G_i^-1 W 应一致
-        // 残差: G_i * X * B_i = W (i 全等) => 相邻差: G_i X B_i (G_i-1 X B_i-1)^-1 = I
-        B[i] = P.boards[i]; // 占位, 实际残差在 resid() 里直接算
+
+    // ---- 手眼参数化: 扣除锁定的旋转 / 平移方向 ----
+    const int nR = opt.lockHandEyeRotation ? 0 : 3;
+    Eigen::MatrixXd Tb = Eigen::Matrix3d::Identity(); // 可优化的平移方向基 (3 x nT, 正交)
+    if (!opt.lockedTransDirs.empty()) {
+        Eigen::MatrixXd L(3, (Eigen::Index)opt.lockedTransDirs.size());
+        int nl = 0;
+        for (const auto& d : opt.lockedTransDirs)
+            if (d.norm() > 1e-9) L.col(nl++) = d.normalized();
+        if (nl > 0) {
+            Eigen::JacobiSVD<Eigen::MatrixXd> svd(L.leftCols(nl), Eigen::ComputeFullU);
+            const auto sv = svd.singularValues();
+            int rank = 0;
+            for (int k = 0; k < (int)sv.size(); ++k)
+                if (sv(k) > 1e-3) ++rank;
+            Tb = svd.matrixU().rightCols(3 - rank);
+        }
     }
-    // 手眼残差直接用: E_i = G_i * X * B_i, 相邻 E_i * E_{i-1}^-1 应为 I
-    // 等价: A'_i = G_i^-1 G_{i+1} 与 B'_i = (G_i X B_i)^-1 (G_{i+1} X B_{i+1}) 满足 AX=XB
+    const int nT = (int)Tb.cols();
+    const int nHE = nR + nT;
+    const int nIntr = optIntr ? 8 : 0;
+    const int offIntr = nHE, offBoard = nHE + nIntr, offDG = offBoard + 6 * N;
+    const int nParam = offDG + 6 * N;
 
-    // ---- 残差计算 ----
-    // 各站特征数可能不同(部分检测失败), 残差维数按各站实际数求和, 不能假设全等于 imagePoints[0].size()
-    auto nFeatOf = [&](int s) { return (int)imagePoints[s].size(); };
-    const int nFeatTotal = [&] {
-        int s = 0;
-        for (int i = 0; i < N; ++i) s += nFeatOf(i);
-        return s;
-    }();
-    auto cost = [&](const BaParams& P, double* rmsOut = nullptr,
-                    std::vector<double>* cauchyOut = nullptr) {
-        double s = 0;
-        int n = 0;
-        for (int i = 0; i < N; ++i)
-            for (int j = 0; j < nFeatOf(i); ++j) {
-                const Eigen::Vector2d p = project(P, i, bpts(j));
-                const double dx = p[0] - imagePoints[i][j].x;
-                const double dy = p[1] - imagePoints[i][j].y;
-                const double r2 = dx * dx + dy * dy;
-                s += r2;
-                ++n;
-                if (cauchyOut) cauchyOut->push_back(std::sqrt(r2));
-            }
-        if (rmsOut) *rmsOut = std::sqrt(s / std::max(1, n));
-        return s;
-    };
-    (void)A; (void)B;
+    // ---- 残差布局: [重投影 2*Σn_i] [链约束 6*N(N-1)/2] [机器人修正正则 6*N] ----
+    std::vector<int> featOff(N + 1, 0);
+    for (int i = 0; i < N; ++i) featOff[i + 1] = featOff[i] + 2 * (int)imagePoints[i].size();
+    const int chainStart = featOff[N];
+    std::vector<int> pa, pb;
+    std::vector<std::vector<int>> pid(N, std::vector<int>(N, -1));
+    for (int i = 0; i < N; ++i)
+        for (int j = i + 1; j < N; ++j) {
+            pid[i][j] = pid[j][i] = (int)pa.size();
+            pa.push_back(i);
+            pb.push_back(j);
+        }
+    const int nChain = (int)pa.size();
+    const int regStart = chainStart + 6 * nChain;
+    const int nResid = regStart + 6 * N;
 
-    double rms0;
-    cost(P, &rms0);
-    out.rmsBefore = rms0;
-
-    // ---- LM (数值雅可比, 稠密) ----
-    // 参数布局: [手眼 w3 t3] [内参 8 (可选)] [板位姿 6*N] [机器人位姿修正 6*N]
-    const int nIntr = P.optIntr ? 8 : 0;
-    const int nParam = 6 + nIntr + 6 * N * 2;
-    // 手眼链约束用全连接对 N(N-1)/2 (与主流程一致, 相邻对浪费信息),
-    // 另加每站机器人修正的正则残差 6*N (把修正量拉向 0, 尺度 0.5mm/0.05deg)
-    const int nChain = N * (N - 1) / 2;
-    const int nResid = nFeatTotal * 2 + nChain * 6 + 6 * N;
-    const double eps = 1e-7;
-    double lambda = 1e-3;
-    const double regTransMm = 0.5;   // 修正量 1σ 先验: 0.5mm(典型机器人重复定位)
+    const double regTransMm = 0.5;   // 机器人修正 1σ 先验: 0.5mm(典型重复定位)
     const double regRotDeg = 0.05;   // 0.05deg
+    const double chainKernel = 0.5;  // 链约束 Cauchy 核(deg/mm)
+    // 链约束权重: 全连接 N(N-1)/2 对, 每站参与 N-1 对; 残差按 1/sqrt(N-1) 缩放, 使链项总量随 N 线性增长, 与重投影同阶
+    const double handEyeW = 1.0 / std::sqrt((double)std::max(1, N - 1));
 
-    auto paramDelta = [&](BaParams& P2, const Eigen::VectorXd& dp) {
-        P2 = P;
-        Eigen::Matrix3d R = P.X.topLeftCorner<3, 3>();
-        Eigen::Vector3d t = P.X.block<3, 1>(0, 3);
-        t += dp.segment<3>(0);
-        const double w = dp.segment<3>(3).norm();
-        if (w > 1e-15)
-            R = Eigen::AngleAxisd(w, dp.segment<3>(3).normalized()).toRotationMatrix() * R;
-        P2.X.topLeftCorner<3, 3>() = R;
-        P2.X.block<3, 1>(0, 3) = t;
-        int base = 6;
-        if (nIntr) {
-            P2.fx += dp(base); P2.fy += dp(base + 1); P2.cx += dp(base + 2); P2.cy += dp(base + 3);
-            P2.k1 += dp(base + 4); P2.k2 += dp(base + 5); P2.p1 += dp(base + 6); P2.p2 += dp(base + 7);
-            base += 8;
-        }
-        for (int i = 0; i < N; ++i) {
-            Eigen::Matrix3d Rb = P.boards[i].topLeftCorner<3, 3>();
-            Eigen::Vector3d tb = P.boards[i].block<3, 1>(0, 3);
-            tb += dp.segment<3>(base + i * 6);
-            const double wb = dp.segment<3>(base + i * 6 + 3).norm();
-            if (wb > 1e-15)
-                Rb = Eigen::AngleAxisd(wb, dp.segment<3>(base + i * 6 + 3).normalized()).toRotationMatrix() * Rb;
-            P2.boards[i].topLeftCorner<3, 3>() = Rb;
-            P2.boards[i].block<3, 1>(0, 3) = tb;
-        }
-        base += 6 * N;
-        for (int i = 0; i < N; ++i) {
-            Eigen::Matrix3d Rg = P.dG[i].topLeftCorner<3, 3>();
-            Eigen::Vector3d tg = P.dG[i].block<3, 1>(0, 3);
-            tg += dp.segment<3>(base + i * 6);
-            const double wg = dp.segment<3>(base + i * 6 + 3).norm();
-            if (wg > 1e-15)
-                Rg = Eigen::AngleAxisd(wg, dp.segment<3>(base + i * 6 + 3).normalized()).toRotationMatrix() * Rg;
-            P2.dG[i].topLeftCorner<3, 3>() = Rg;
-            P2.dG[i].block<3, 1>(0, 3) = tg;
+    // ---- 局部残差块 ----
+    auto stationM = [&](const BaParams& Q, int i, const Eigen::Matrix4d* Xo = nullptr,
+                        const Eigen::Matrix4d* Bo = nullptr, const Eigen::Matrix4d* dGo = nullptr) {
+        // M_i = dG_i * G_i * X * B_i: 板在世界(眼在手外: 法兰)系位姿, 所有站应一致
+        return Eigen::Matrix4d((dGo ? *dGo : Q.dG[i]) * G[i] * (Xo ? *Xo : Q.X) * (Bo ? *Bo : Q.boards[i]));
+    };
+    auto chainRes = [&](const Eigen::Matrix4d& Mi, const Eigen::Matrix4d& Mj) {
+        const Eigen::Matrix4d D = Mj * invRigid(Mi);
+        Eigen::Matrix<double, 6, 1> r;
+        r.head<3>() = logSO3(D.topLeftCorner<3, 3>()) * (180.0 / M_PI) * handEyeW;
+        r.tail<3>() = D.block<3, 1>(0, 3) * 1000.0 * handEyeW;
+        return r;
+    };
+    auto reprojRes = [&](const double* ip, const Eigen::Matrix4d& B, int i, double* dst) {
+        for (int j = 0; j < (int)imagePoints[i].size(); ++j) {
+            const Eigen::Vector2d p = projectPt(ip, B, bpt(j));
+            dst[2 * j] = p[0] - imagePoints[i][j].x;
+            dst[2 * j + 1] = p[1] - imagePoints[i][j].y;
         }
     };
-
-    auto fullResid = [&](const BaParams& P, Eigen::VectorXd& r, Eigen::VectorXd* wgt) {
-        r.setZero();
-        int row = 0;
-        // 重投影
-        for (int i = 0; i < N; ++i)
-            for (int j = 0; j < (int)imagePoints[i].size(); ++j) {
-                const Eigen::Vector2d p = project(P, i, bpts(j));
-                r(row++) = p[0] - imagePoints[i][j].x;
-                r(row++) = p[1] - imagePoints[i][j].y;
-            }
-        // 手眼链约束(全连接): M_i = G_i' * X * B_i, 所有 M_i 应一致(板在世界系固定)
-        // G_i' = dG_i * G_i (每站修正)
+    auto regRes = [&](const Eigen::Matrix4d& dG, double* dst) {
+        const Eigen::Vector3d w = logSO3(dG.topLeftCorner<3, 3>()) * (180.0 / M_PI) / regRotDeg;
+        const Eigen::Vector3d t = dG.block<3, 1>(0, 3) * 1000.0 / regTransMm;
+        for (int k = 0; k < 3; ++k) { dst[k] = w[k]; dst[3 + k] = t[k]; }
+    };
+    auto fullResid = [&](const BaParams& Q, Eigen::VectorXd& r) {
+        r.resize(nResid);
+        for (int i = 0; i < N; ++i) reprojRes(Q.ip, Q.boards[i], i, r.data() + featOff[i]);
         std::vector<Eigen::Matrix4d> M(N);
-        for (int i = 0; i < N; ++i)
-            M[i] = P.dG[i] * G[i] * P.X * P.boards[i];
-        for (int i = 0; i < N; ++i)
-            for (int j = i + 1; j < N; ++j) {
-                const Eigen::Matrix4d D = M[j] * M[i].inverse();
-                const Eigen::Matrix3d Elog = D.topLeftCorner<3, 3>();
-                const Eigen::AngleAxisd aa(Elog);
-                r.segment<3>(row) = aa.angle() * aa.axis() * 180.0 / M_PI;
-                r.segment<3>(row + 3) = D.block<3, 1>(0, 3) * 1000.0;
-                row += 6;
-            }
-        // 机器人修正正则: 修正量本身作为残差(拉向 0), deg/mm 量纲
+        for (int i = 0; i < N; ++i) M[i] = stationM(Q, i);
+        for (int k = 0; k < nChain; ++k) r.segment<6>(chainStart + 6 * k) = chainRes(M[pa[k]], M[pb[k]]);
+        for (int i = 0; i < N; ++i) regRes(Q.dG[i], r.data() + regStart + 6 * i);
+    };
+    auto reprojRms = [&](const BaParams& Q) {
+        double s = 0;
+        std::vector<double> buf;
         for (int i = 0; i < N; ++i) {
-            const Eigen::AngleAxisd aa(P.dG[i].topLeftCorner<3, 3>());
-            r.segment<3>(row) = aa.angle() * aa.axis() * 180.0 / M_PI / regRotDeg;
-            r.segment<3>(row + 3) = P.dG[i].block<3, 1>(0, 3) * 1000.0 / regTransMm;
-            row += 6;
+            buf.resize(2 * imagePoints[i].size());
+            reprojRes(Q.ip, Q.boards[i], i, buf.data());
+            for (double v : buf) s += v * v;
         }
-        (void)wgt;
+        return std::sqrt(s / std::max(1, chainStart / 2));
     };
 
-    // Cauchy 核尺度 (自动: 初值重投影残差中位数*2.5)
-    double c = cauchyParam;
+    // Cauchy 核尺度 (自动: 初值重投影残差中位数 * 2.5, 下限 0.1px)
+    double c = opt.cauchyParam;
     if (c <= 0) {
         std::vector<double> rr;
-        BaParams P0 = P;
-        for (int i = 0; i < N; ++i)
-            for (int j = 0; j < (int)imagePoints[i].size(); ++j) {
-                const Eigen::Vector2d p = project(P0, i, bpts(j));
-                rr.push_back(std::hypot(p[0] - imagePoints[i][j].x, p[1] - imagePoints[i][j].y));
-            }
+        std::vector<double> buf;
+        for (int i = 0; i < N; ++i) {
+            buf.resize(2 * imagePoints[i].size());
+            reprojRes(P.ip, P.boards[i], i, buf.data());
+            for (size_t j = 0; j + 1 < buf.size(); j += 2) rr.push_back(std::hypot(buf[j], buf[j + 1]));
+        }
         std::sort(rr.begin(), rr.end());
         c = std::max(0.1, rr[rr.size() / 2] * 2.5);
     }
-    // 链约束权重: 全连接有 N(N-1)/2 对, 每站参与 N-1 对; 按 1/sqrt(N-1) 缩放残差(=代价 1/(N-1)),
-    // 使链约束总量随 N 线性增长, 与重投影项同阶 (旧实现 handEyeW 定义未用, 链项按 N^2 增长压制重投影)
-    const double handEyeW = 1.0 / std::sqrt(std::max(1, N - 1));
-    const int chainStart = nFeatTotal * 2;
-    const int regStart = nFeatTotal * 2 + nChain * 6;
-    auto applyChainW = [&](Eigen::VectorXd& r) {
-        r.segment(chainStart, nChain * 6) *= handEyeW;
-    };
-    // 标准 Cauchy 代价 / IRLS 权
+    // 标准 Cauchy: rho = 0.5 c^2 log(1 + r^2/c^2), IRLS 行缩放 sqrt(w), w = 1/(1+r^2/c^2); 正则项为二次型
+    auto kernelOf = [&](int k) { return k < chainStart ? c : chainKernel; };
     auto rhoOf = [&](int k, double rn) {
         if (k >= regStart) return 0.5 * rn * rn;
-        const double cc = (k < chainStart) ? c : 0.5;
+        const double cc = kernelOf(k);
         return 0.5 * cc * cc * std::log(1.0 + rn * rn / (cc * cc));
     };
+    auto costOf = [&](const Eigen::VectorXd& r) {
+        double s = 0;
+        for (int k = 0; k < nResid; ++k) s += rhoOf(k, std::abs(r(k)));
+        return s;
+    };
 
+    // 整步更新
+    auto applyStep = [&](const BaParams& Q, const Eigen::VectorXd& dp, BaParams& Q2) {
+        Q2 = Q;
+        const Eigen::Vector3d dw = nR ? Eigen::Vector3d(dp.segment<3>(0)) : Eigen::Vector3d::Zero();
+        const Eigen::Vector3d dt = nT ? Eigen::Vector3d(Tb * dp.segment(nR, nT)) : Eigen::Vector3d::Zero();
+        applyPose(Q2.X, dt, dw);
+        for (int k = 0; k < nIntr; ++k) Q2.ip[k] += dp(offIntr + k);
+        for (int i = 0; i < N; ++i)
+            applyPose(Q2.boards[i], dp.segment<3>(offBoard + 6 * i), dp.segment<3>(offBoard + 6 * i + 3));
+        for (int i = 0; i < N; ++i)
+            applyPose(Q2.dG[i], dp.segment<3>(offDG + 6 * i), dp.segment<3>(offDG + 6 * i + 3));
+    };
+
+    // ---- 稀疏数值雅可比(中心差分, 只重算受影响的残差块), 行已乘 sqrt-IRLS 权 ----
+    // 旧实现: 稠密 J(nResid x nParam) 且每列重算全部残差, N=30 时每轮 ~750 次全量计算 + 上百 MB 内存
+    const double eps = 1e-7;
+    auto buildJ = [&](const BaParams& Q, const Eigen::VectorXd& w, Eigen::SparseMatrix<double>& J) {
+        std::vector<Eigen::Triplet<double>> trip;
+        trip.reserve((size_t)chainStart * (6 + nIntr) + (size_t)nChain * 6 * (nHE + 24) + (size_t)N * 36);
+        auto push = [&](int row0, const double* rp, const double* rm, int n, int col) {
+            for (int q = 0; q < n; ++q) {
+                const double v = (rp[q] - rm[q]) / (2 * eps) * w(row0 + q);
+                if (v != 0.0) trip.emplace_back(row0 + q, col, v);
+            }
+        };
+        std::vector<Eigen::Matrix4d> M(N);
+        for (int i = 0; i < N; ++i) M[i] = stationM(Q, i);
+
+        // 手眼: 只影响链约束
+        for (int k = 0; k < nHE; ++k) {
+            Eigen::Vector3d dw = Eigen::Vector3d::Zero(), dt = Eigen::Vector3d::Zero();
+            if (k < nR) dw[k] = eps; else dt = Tb.col(k - nR) * eps;
+            Eigen::Matrix4d Xp = Q.X, Xm = Q.X;
+            applyPose(Xp, dt, dw);
+            applyPose(Xm, -dt, -dw);
+            std::vector<Eigen::Matrix4d> Mp(N), Mm(N);
+            for (int i = 0; i < N; ++i) { Mp[i] = stationM(Q, i, &Xp); Mm[i] = stationM(Q, i, &Xm); }
+            for (int q = 0; q < nChain; ++q) {
+                const auto rp = chainRes(Mp[pa[q]], Mp[pb[q]]);
+                const auto rm = chainRes(Mm[pa[q]], Mm[pb[q]]);
+                push(chainStart + 6 * q, rp.data(), rm.data(), 6, k);
+            }
+        }
+        // 内参: 只影响重投影
+        std::vector<double> bp, bm;
+        for (int k = 0; k < nIntr; ++k) {
+            double ipp[9], ipm[9];
+            std::copy(Q.ip, Q.ip + 9, ipp);
+            std::copy(Q.ip, Q.ip + 9, ipm);
+            ipp[k] += eps;
+            ipm[k] -= eps;
+            for (int i = 0; i < N; ++i) {
+                const int n = 2 * (int)imagePoints[i].size();
+                bp.resize(n); bm.resize(n);
+                reprojRes(ipp, Q.boards[i], i, bp.data());
+                reprojRes(ipm, Q.boards[i], i, bm.data());
+                push(featOff[i], bp.data(), bm.data(), n, offIntr + k);
+            }
+        }
+        // 站 s 的位姿扰动 -> 所有含 s 的链约束
+        auto pushChainOfStation = [&](int s, const Eigen::Matrix4d& Msp, const Eigen::Matrix4d& Msm, int col) {
+            for (int j = 0; j < N; ++j) {
+                if (j == s) continue;
+                const int q = pid[s][j];
+                const auto rp = (s < j) ? chainRes(Msp, M[j]) : chainRes(M[j], Msp);
+                const auto rm = (s < j) ? chainRes(Msm, M[j]) : chainRes(M[j], Msm);
+                push(chainStart + 6 * q, rp.data(), rm.data(), 6, col);
+            }
+        };
+        for (int s = 0; s < N; ++s) {
+            const int n = 2 * (int)imagePoints[s].size();
+            for (int k = 0; k < 6; ++k) {
+                Eigen::Vector3d dt = Eigen::Vector3d::Zero(), dw = Eigen::Vector3d::Zero();
+                if (k < 3) dt[k] = eps; else dw[k - 3] = eps;
+                // 板位姿: 重投影 + 链约束
+                {
+                    Eigen::Matrix4d Bp = Q.boards[s], Bm = Q.boards[s];
+                    applyPose(Bp, dt, dw);
+                    applyPose(Bm, -dt, -dw);
+                    bp.resize(n); bm.resize(n);
+                    reprojRes(Q.ip, Bp, s, bp.data());
+                    reprojRes(Q.ip, Bm, s, bm.data());
+                    const int col = offBoard + 6 * s + k;
+                    push(featOff[s], bp.data(), bm.data(), n, col);
+                    pushChainOfStation(s, stationM(Q, s, nullptr, &Bp), stationM(Q, s, nullptr, &Bm), col);
+                }
+                // 机器人修正: 链约束 + 正则
+                {
+                    Eigen::Matrix4d Gp = Q.dG[s], Gm = Q.dG[s];
+                    applyPose(Gp, dt, dw);
+                    applyPose(Gm, -dt, -dw);
+                    const int col = offDG + 6 * s + k;
+                    pushChainOfStation(s, stationM(Q, s, nullptr, nullptr, &Gp),
+                                       stationM(Q, s, nullptr, nullptr, &Gm), col);
+                    double rp[6], rm[6];
+                    regRes(Gp, rp);
+                    regRes(Gm, rm);
+                    push(regStart + 6 * s, rp, rm, 6, col);
+                }
+            }
+        }
+        J.resize(nResid, nParam);
+        J.setFromTriplets(trip.begin(), trip.end());
+    };
+
+    out.rmsBefore = reprojRms(P);
+
+    // ---- LM ----
+    double lambda = 1e-3;
+    Eigen::VectorXd r;
+    fullResid(P, r);
+    double cost = costOf(r);
     for (int iter = 0; iter < 60; ++iter) {
-        Eigen::VectorXd r(nResid);
-        fullResid(P, r, nullptr);
-        applyChainW(r);
-        // 权重: 重投影/链约束用 Cauchy 核; 末尾 6*N 的机器人修正正则不用核(先验即二次型)
         Eigen::VectorXd w(nResid);
         for (int k = 0; k < nResid; ++k) {
             if (k >= regStart) { w(k) = 1.0; continue; }
-            const double rn = std::abs(r(k));
-            const double cc = (k < chainStart) ? c : 0.5; // 链约束用 0.5(deg/mm) 核
-            w(k) = std::sqrt(1.0 / (1.0 + (rn * rn) / (cc * cc))); // IRLS 行缩放取 sqrt(w)
+            const double cc = kernelOf(k);
+            w(k) = std::sqrt(1.0 / (1.0 + r(k) * r(k) / (cc * cc)));
         }
-        // 雅可比 (数值, 逐参数)
-        Eigen::MatrixXd J(nResid, nParam);
-        for (int p = 0; p < nParam; ++p) {
-            Eigen::VectorXd dp = Eigen::VectorXd::Zero(nParam);
-            dp(p) = eps;
-            BaParams Pp, Pm;
-            paramDelta(Pp, dp);
-            dp(p) = -eps;
-            paramDelta(Pm, dp);
-            Eigen::VectorXd rp(nResid), rm(nResid);
-            fullResid(Pp, rp, nullptr);
-            fullResid(Pm, rm, nullptr);
-            applyChainW(rp);
-            applyChainW(rm);
-            J.col(p) = (rp - rm) / (2 * eps);
-            for (int k = 0; k < nResid; ++k) J(k, p) *= w(k);
-        }
-        Eigen::VectorXd rw(nResid);
-        for (int k = 0; k < nResid; ++k) rw(k) = r(k) * w(k);
-        const Eigen::MatrixXd H0 = J.transpose() * J;
-        const Eigen::VectorXd g = -J.transpose() * rw;
-        // 代价: 标准 Cauchy rho (旧实现 0.5*w*r^2 不是 IRLS 对应的目标函数)
-        auto wcost = [&](const BaParams& Px) {
-            Eigen::VectorXd rx(nResid);
-            fullResid(Px, rx, nullptr);
-            applyChainW(rx);
-            double s = 0;
-            for (int k = 0; k < nResid; ++k) s += rhoOf(k, std::abs(rx(k)));
-            return s;
-        };
-        const double c0 = wcost(P);
-        // 标准 LM: 被拒则 λ×10 重解(旧实现只缩步长后直接放弃), 接受则 λ×0.4
+        Eigen::SparseMatrix<double> J;
+        buildJ(P, w, J);
+        const Eigen::VectorXd rw = r.cwiseProduct(w);
+        const Eigen::MatrixXd H0 = Eigen::MatrixXd(Eigen::SparseMatrix<double>(J.transpose() * J));
+        const Eigen::VectorXd g = -(J.transpose() * rw);
+        // 标准 LM: 被拒则 λ×10 重解, 接受则 λ×0.4
         bool accepted = false;
         BaParams Pn;
-        Eigen::VectorXd dp;
+        Eigen::VectorXd dp, rn;
+        double costN = cost;
         for (int tries = 0; tries < 10 && !accepted; ++tries) {
             Eigen::MatrixXd H = H0;
             H.diagonal().array() += lambda * H0.diagonal().array().max(1e-12);
@@ -352,42 +385,61 @@ JointBaResult jointBundleAdjust(const Intrinsics& intr,
             if (dp.hasNaN()) { lambda = std::min(lambda * 10.0, 1e8); continue; }
             const double ndp = dp.norm();
             if (ndp > 1.0) dp *= 1.0 / ndp;
-            paramDelta(Pn, dp);
-            accepted = wcost(Pn) < c0;
+            applyStep(P, dp, Pn);
+            fullResid(Pn, rn);
+            costN = costOf(rn);
+            accepted = costN < cost;
             if (!accepted) lambda = std::min(lambda * 10.0, 1e8);
         }
         if (!accepted) break; // λ 已很大仍无法下降: 视为收敛
         P = Pn;
+        r = rn;
+        const double rel = (cost - costN) / std::max(cost, 1e-300);
+        cost = costN;
         lambda = std::max(lambda * 0.4, 1e-9);
         out.nIter = iter + 1;
-        if (dp.norm() < 1e-10) break;
+        if (dp.norm() < 1e-10 || rel < 1e-10) break;
     }
 
-    // 输出
-    double rms1;
-    cost(P, &rms1);
-    out.rmsAfter = rms1;
+    // ---- 输出 ----
+    out.rmsAfter = reprojRms(P);
     out.handEye = toC(P.X);
     out.K = cv::Mat::eye(3, 3, CV_64F);
-    out.K.at<double>(0, 0) = P.fx;
-    out.K.at<double>(1, 1) = P.fy;
-    out.K.at<double>(0, 2) = P.cx;
-    out.K.at<double>(1, 2) = P.cy;
-    out.dist = (cv::Mat_<double>(1, 5) << P.k1, P.k2, P.p1, P.p2, P.k3);
-    out.boards.resize(N);
+    out.K.at<double>(0, 0) = P.ip[0];
+    out.K.at<double>(1, 1) = P.ip[1];
+    out.K.at<double>(0, 2) = P.ip[2];
+    out.K.at<double>(1, 2) = P.ip[3];
+    out.dist = (cv::Mat_<double>(1, 5) << P.ip[4], P.ip[5], P.ip[6], P.ip[7], P.ip[8]);
     for (int i = 0; i < N; ++i) out.boards[i] = toC(P.boards[i]);
-    // 机器人修正统计
     for (int i = 0; i < N; ++i) {
-        const Eigen::AngleAxisd aa(P.dG[i].topLeftCorner<3, 3>());
-        const double rt = aa.angle() * 180.0 / M_PI;
+        const double rt = logSO3(P.dG[i].topLeftCorner<3, 3>()).norm() * 180.0 / M_PI;
         const double tt = P.dG[i].block<3, 1>(0, 3).norm() * 1000.0;
         out.dGmaxRotDeg = std::max(out.dGmaxRotDeg, rt);
         out.dGmaxTransMm = std::max(out.dGmaxTransMm, tt);
         out.dGrmsTransMm += tt * tt;
     }
     out.dGrmsTransMm = std::sqrt(out.dGrmsTransMm / std::max(1, N));
+    out.nParam = nParam;
+    out.nLockedTransDirs = 3 - nT;
+    out.handEyeRotLocked = (nR == 0);
+    out.timeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
     out.ok = true;
     return out;
+}
+
+JointBaResult jointBundleAdjust(const Intrinsics& intr,
+                                const cv::Matx44d& X0,
+                                const std::vector<cv::Matx44d>& gripper2base,
+                                const std::vector<std::vector<cv::Point2f>>& imagePoints,
+                                const std::vector<cv::Point3f>& boardPts,
+                                bool eyeInHand,
+                                bool optimizeIntr,
+                                double cauchyParam)
+{
+    JointBaOptions o;
+    o.optimizeIntr = optimizeIntr;
+    o.cauchyParam = cauchyParam;
+    return jointBundleAdjust(intr, X0, gripper2base, imagePoints, boardPts, eyeInHand, o);
 }
 
 } // namespace hc
