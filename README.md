@@ -1,48 +1,109 @@
-# HandEyeCalib v2.0 (Ela)
+# HandEyeCalib
 
-高精度机器人手眼标定软件 · 全新架构版本：算法库 (hccore.dll) + Ela 风格界面 (ElaUI)。
+高精度机器人手眼标定软件（Windows / VS2022）：Tsai·Park·Horaud 三解 + 鲁棒平差 + 联合光束法平差，算法库与界面分离。
 
-开发人：李明凯
+## 功能特性
+
+- **三种闭式解**：Tsai、Park、Horaud 并行求解，便于交叉验证
+- **鲁棒全局平差**：全连接增量对 + LM 优化（Cauchy 核），逐图/逐站剔粗差
+- **不确定性评估**：留一法（LOO）给出各向不确定度，站位级粗差剔除
+- **联合光束法平差（JointBA）**：稀疏雅可比，同时优化手眼矩阵与标定板位姿
+- **多构型支持**：眼在手上（eye-in-hand）/ 眼在手外（eye-to-hand）、4 轴 SCARA 锁定旋转平面标定
+- **标定板**：棋盘格与圆点板（含偏心透视校正）、2D/3D 双路径（3D 需深度或点云）
+- **点序自检**：90°/180°/镜像自动校验，避免错序导致的伪高精度
+- **工程文件**：`.hec` / `.json`，兼容 v1.x；报告导出 HTML / CSV
+- **算法 SDK 化**：`hccore.dll` 无 Qt 依赖，可嵌入其他系统
 
 ## 架构
 
-- **hccore/** — 算法动态库 (独立工程, 无 Qt 依赖, OpenCV3.4 + Eigen3)
-  - `include/hccore/` 公共头文件, 消费者通过 头文件 + hccore.lib + hccore.dll 调用
-  - Tsai/Park/Horaud 三解、全连接增量对、LM 鲁棒平差 (Cauchy 核)、站位级粗差剔除、
-    LOO 不确定度、联合光束法平差 (JointBA)、4 轴 SCARA 锁定旋转平面标定、
-    棋盘格/圆点板检测 (含偏心透视校正)、2D/3D 双路径、多种位姿格式
-- **ElaUI/** — ElaWidgetTools 界面工程
-  - ElaWindow + NavigationBar 六步导航 (首页/配置/采集/求解/平差/报告)
-  - 页面控件 Ela 化: PushButton/CheckBox/ComboBox/SpinBox/TableView/ListView/PlainTextEdit
-  - `ela_include/` 为 Ela 头文件本地副本 (stdafx.h 增加 ELA_IMPORT 分支)
-
-## 发布版
-
-`ElaUI/release/` 目录为完整发布包 (Release|x64 产物 + 全部运行库), 拷整个目录到目标机
-双击 ElaUI.exe 即可运行, 无需安装 Qt/OpenCV/VS。重新编译后需把 `ElaUI/x64/Release/ElaUI.exe`、
-`hccore/x64/Release/hccore.dll` 覆盖过去 (pdb 不发布)。
-
-发布包关键依赖: hccore.dll (算法) / elawidgettools.dll (界面库) / Qt5×3 / opencv_world344 /
-platforms\qwindows.dll / avatar.png (名片头像, 随 exe 同目录) / MSVC 运行库×3。
-
-## 编译
-
-VS2022 + Qt 5.14.2 (msvc2017_64) + OpenCV 3.4.4 + Eigen3 + ElaWidgetTools 预编译库,
-路径在各 vcxproj 的 UserMacros 里, 按机器调整后:
-
 ```
-msbuild ElaUI\ElaUI.vcxproj /p:Configuration=Release /p:Platform=x64
+HandEyeCalib/
+├─ hccore/                    算法动态库（C++17，OpenCV + Eigen，无 Qt 依赖）
+│  ├─ include/hccore/         公共头文件
+│  ├─ src/                    实现
+│  └─ tests/hccore_tests.cpp  单测（手写 cl 编译，返回值为失败数）
+├─ ElaUI/                     界面程序（Qt 5.14 + ElaWidgetTools）
+│  ├─ ela_include/            ElaWidgetTools 头文件与图片/字体资源本地副本（有修改，见第三方声明）
+│  ├─ *.cpp / *.h             主窗口与六步页面
+│  ├─ ElaUI.sln               VS 解决方案
+│  └─ ElaUI.vcxproj
+├─ LICENSE                    Apache License 2.0
+├─ THIRD-PARTY-NOTICES.md     第三方组件许可
+└─ README.md
 ```
 
-(ElaUI 工程引用 hccore 的 include/lib, hccore 可单独先编)
+- **hccore**：纯算法库，输出 `hccore.dll` + `hccore.lib`，消费者只需头文件与库即可调用。
+- **ElaUI**：ElaWindow + 导航栏六步界面，链接 `hccore.lib` 与 `elawidgettools.dll`，控件全部 Ela 化。
 
-## 使用
+## 构建
 
-六步流程: 首页 → 相机与标定板配置 → 数据采集/导入 → 手眼求解 → 平差与粗差剔除 → 结果报告。
-工程文件 (.hec/.json) 兼容 v1.x。详细算法说明见各头文件注释。
+### 依赖
 
-## 与 v1.x 的区别
+| 依赖 | 版本 | 说明 |
+| --- | --- | --- |
+| Visual Studio | 2022（v143，x64） | 两个工程均为 VS2022 工程 |
+| Qt | 5.14.2 msvc2017_64 | 仅 ElaUI 需要 |
+| OpenCV | 3.4.4（`opencv_world344`） | hccore 与 ElaUI 均需要 |
+| Eigen | 3 | 头文件库 |
+| ElaWidgetTools | 上游预编译库 | 需自行编译或获取 `elawidgettools.lib/.dll` |
 
-- 算法与界面彻底分离, 算法可作为独立 SDK 嵌入其他系统
-- 界面全面重写为 Ela (Fluent) 风格
-- 算法包含 v1.x 全部修复 (含 2026-10-25 LM 更新步 head/tail 互换修复)
+### 配置第三方路径
+
+两个 `.vcxproj` 的 `UserMacros` 里定义了 `QTDIR`、`OPENCV_DIR`、`EIGEN_DIR`、`ELA_DIR`，
+写法为**环境变量优先、缺省回落到作者本机路径**：
+
+```xml
+<!-- 环境变量未设置时才使用默认值 -->
+<QTDIR Condition="'$(QTDIR)'==''">Qt msvc2017_64 安装目录（仓库中为作者本机路径）</QTDIR>
+```
+
+两种改法任选其一：
+
+1. 直接改 `UserMacros` 里的默认值为本机路径；
+2. 保留工程文件不动，设置同名环境变量（`QTDIR`、`OPENCV_DIR`、`EIGEN_DIR`、`ELA_DIR`），
+   环境变量会覆盖默认值——适合多机共享同一份工程。
+
+### 编译（VS2022 x64 Release）
+
+先编 hccore，再编 ElaUI（ElaUI 链接 `hccore/x64/Release/hccore.lib`）：
+
+```bat
+msbuild hccore\hccore.vcxproj /p:Configuration=Release /p:Platform=x64
+msbuild ElaUI\ElaUI.vcxproj  /p:Configuration=Release /p:Platform=x64
+```
+
+产物：`hccore\x64\Release\hccore.dll`、`ElaUI\x64\Release\ElaUI.exe`。
+运行 ElaUI 需要同目录（或 PATH）内有 `opencv_world344.dll`、`elawidgettools.dll` 与 Qt 运行库。
+
+ElaUI 编译后会自动把 `ElaUI.exe` 与 `hccore.dll` 复制到 `ElaUI\release\`（该目录不入库）。
+
+## 使用流程
+
+界面按六步导航，从左到右依次完成：
+
+1. **首页** — 新建 / 打开 / 保存工程（`.hec`）。
+2. **相机与标定板配置** — 相机内参（或从文件导入）、标定板类型与参数、手眼构型。
+3. **数据采集 / 导入** — 采集或批量导入标定图像与对应机器人位姿，支持 2D/3D 路径。
+4. **手眼求解** — 选择闭式解（Tsai / Park / Horaud）与求解参数，得到初值。
+5. **平差与粗差剔除** — LM 鲁棒平差、站位级粗差剔除、LOO 不确定度、JointBA。
+6. **结果报告** — 查看残差与精度指标，导出 HTML 报告 / CSV。
+
+## 发布版下载
+
+预编译的 Windows x64 发布包（Qt/OpenCV 运行库齐全，解压即可运行）请从
+[GitHub Releases](https://github.com/mkloli/HandEyeCalib/releases) 页面下载。
+
+二进制不再纳入版本库，源码仓库只保留源代码与构建文件。
+
+## 许可证
+
+本项目以 [Apache License 2.0](LICENSE) 发布。
+使用的第三方组件（ElaWidgetTools、Qt、OpenCV、Eigen、MSVC 运行库）许可见
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+## 致谢
+
+- [ElaWidgetTools](https://github.com/Liniyous/ElaWidgetTools) — Fluent 风格 Qt 控件库，本项目界面基础
+- [Qt](https://www.qt.io/) — 应用框架
+- [OpenCV](https://opencv.org/) — 图像处理与标定
+- [Eigen](https://eigen.tuxfamily.org/) — 线性代数

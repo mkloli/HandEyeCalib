@@ -16,12 +16,12 @@
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
-  <!-- 第三方路径, 按机器调整 -->
+  <!-- 第三方路径: 优先取同名环境变量, 未设置时回落到本机默认值, 换机改默认值或设环境变量均可 -->
   <PropertyGroup Label="UserMacros">
-    <QTDIR>D:\lmk\software\Qt\5.14.2\msvc2017_64</QTDIR>
-    <OPENCV_DIR>D:\lmk\software\opencv344\opencv\build</OPENCV_DIR>
-    <EIGEN_DIR>D:\lmk\software\eigen3</EIGEN_DIR>
-    <ELA_DIR>D:\lmk\software\ela</ELA_DIR>
+    <QTDIR Condition="'$(QTDIR)'==''">D:\lmk\software\Qt\5.14.2\msvc2017_64</QTDIR>
+    <OPENCV_DIR Condition="'$(OPENCV_DIR)'==''">D:\lmk\software\opencv344\opencv\build</OPENCV_DIR>
+    <EIGEN_DIR Condition="'$(EIGEN_DIR)'==''">D:\lmk\software\eigen3</EIGEN_DIR>
+    <ELA_DIR Condition="'$(ELA_DIR)'==''">D:\lmk\software\ela</ELA_DIR>
     <HCCORE_DIR>$(ProjectDir)..\hccore</HCCORE_DIR>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">

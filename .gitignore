@@ -19,14 +19,6 @@ ui_*.h
 # 运行时 DLL 已单独部署, 不入库
 *.dll
 
-# 发布版(可直接运行的 Release 目录: exe + 运行库, 不含 pdb)
-# 放在最底以便覆盖上面的 *.dll / *.exe 排除规则
-!ElaUI/release/
-!ElaUI/release/**
-!ElaUI/release/*.exe
-!ElaUI/release/*.dll
-!ElaUI/release/**/*.dll
-
 # 本地工程数据
 *.hec
 report.html
@@ -41,16 +33,7 @@ Thumbs.db
 *.pdb
 *.obj
 
-# 发布版(可直接运行的 Release 包, 不含 pdb)
-# 放在最后, 以便覆盖上面的 *.dll / *.exe 排除规则
-!ElaUI/release/
-!ElaUI/release/**
-!ElaUI/release/*.exe
-!ElaUI/release/*.dll
-!ElaUI/release/**/*.dll
+# 发布版目录: exe + 运行库整包走 GitHub Releases, 整目录不入库
+ElaUI/release/
 
-# release 目录里只发 exe+dll, pdb/本地工程不进去
-ElaUI/release/*.pdb
-ElaUI/release/*.hec
-ElaUI/release/*.ilk
 *.vcxproj.user

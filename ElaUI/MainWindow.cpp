@@ -183,9 +183,8 @@ void MainWindow::showAbout()
         "<p style='color:#666;margin:2px 0;'>版本 2.0 (Ela)</p>"
         "<hr>"
         "<p><b>开发人：李明凯</b></p>"
-        "<p>本软件及其全部源代码、算法实现与文档的知识产权归开发人李明凯所有。</p>"
-        "<p style='color:#666;'>未经开发人书面许可，任何单位或个人不得对本软件进行复制、传播、"
-        "反向工程、反编译或用于商业用途。</p>"
+        "<p>本项目以 <a href='https://www.apache.org/licenses/LICENSE-2.0'>Apache License 2.0</a> 开源，"
+        "详见仓库 LICENSE 文件。</p>"
         "<hr>"
         "<p style='color:#666;font-size:small;'>算法库 hccore.dll · Ela 界面 · 功能：眼在手上/手外标定 · "
         "棋盘格/圆点板 · 2D/3D 双路径 · Tsai/Park/Horaud 三解 · LM 平差与粗差剔除</p>");
